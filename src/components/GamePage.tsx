@@ -11,6 +11,7 @@ import { aiChooseMove } from "@/lib/engine/ai";
 import type { AIDifficulty } from "@/lib/engine/ai";
 import type { Move, GameState, GameConfig, Winner, PlayerId } from "@/lib/engine";
 import { SEAT_COLORS } from "./seatColors";
+import { RANK_NAMES, promoProgress, nextPromotion } from "./promotionInfo";
 
 type PlayerMode = "human" | "ai";
 
@@ -166,6 +167,14 @@ export default function GamePage() {
   // --- Finalize a move (apply game state, update messages) ---
   const finishMove = useCallback(
     (move: Move, desc: string, game: Game) => {
+      // Promotion: remember ranks and power so the round-end growth and
+      // any promotions it causes can be announced.
+      const before = new Map(
+        Object.values(game.state.pieces).map((p) => [
+          p.id,
+          { rank: p.promotionRank ?? 0, power: p.promotionPower ?? 0 },
+        ])
+      );
       const result = game.executeTurn(move);
       setSelectedPieceId(null);
       setValidMoves([]);
@@ -173,10 +182,27 @@ export default function GamePage() {
       animating.current = false;
 
       // Free-for-all: name any seats knocked out by this move
-      const out =
+      let out =
         game.playerCount > 2 && result.eliminated?.length
           ? ` — ${result.eliminated.map(seatName).join(" & ")} out of moves, eliminated`
           : "";
+
+      if (game.board.config.promotionMode) {
+        const grew = [0, 0];
+        const promoted: string[] = [];
+        for (const p of Object.values(game.state.pieces)) {
+          const b = before.get(p.id);
+          if (!b) continue;
+          if ((p.promotionPower ?? 0) > b.power) grew[p.player]++;
+          const rank = p.promotionRank ?? 0;
+          if (rank > b.rank) promoted.push(`${seatName(p.player)} ${RANK_NAMES[b.rank]} → ${RANK_NAMES[rank]}`);
+        }
+        if (grew[0] + grew[1] > 0) {
+          const gain = game.board.config.promotionGrowthPerRound ?? 1;
+          out += ` — Round ends: +${gain} power to ${grew[0]} Red and ${grew[1]} Blue token${grew[0] + grew[1] === 1 ? "" : "s"} on home`;
+        }
+        if (promoted.length) out += ` — PROMOTED: ${promoted.join(", ")}!`;
+      }
 
       if (result.winner !== null) {
         const winMsg =
@@ -445,6 +471,17 @@ export default function GamePage() {
           (m) => m.type === "PUSH" || m.type === "CHARGE"
         ).length;
         let msg = `Selected piece. ${moves.length} moves.`;
+        if (config.promotionMode) {
+          const pr = promoProgress(clickedPiece, config);
+          const gain = config.promotionGrowthPerRound ?? 1;
+          const growth =
+            pr.rank === 2
+              ? "fully promoted"
+              : pr.home
+                ? `on your half: +${gain} power at round end, ${RANK_NAMES[pr.rank + 1]} in ${pr.roundsToNext} round${pr.roundsToNext === 1 ? "" : "s"} if it stays`
+                : "off your half: NOT growing — move back to your shaded half to grow";
+          msg = `${RANK_NAMES[pr.rank]}, power ${pr.power}${pr.next !== null ? `/${pr.next}` : ""} — ${growth}. ${moves.length} moves.`;
+        }
         if (captures) msg += ` ${captures} capture(s)!`;
         if (pushes) msg += ` ${pushes} push(es).`;
         setMessage(msg);
@@ -891,6 +928,35 @@ export default function GamePage() {
               Round {promoRound} · {promoQuiet} quiet round{promoQuiet === 1 ? "" : "s"} (draw at {config.promotionStalemateRounds ?? 50})
             </div>
           )}
+          {config.promotionMode && (
+            <div className="bg-[#16213e] border-2 border-violet-800 rounded-xl p-3 text-xs leading-relaxed text-gray-300">
+              <div className="text-sm font-bold text-violet-300 mb-1">
+                How promotion works
+              </div>
+              Promotion is automatic — there is no promote button. At the end
+              of every round, each token standing on its own shaded half
+              (<span className="text-red-400">Red: right</span>,{" "}
+              <span className="text-blue-400">Blue: left</span>) gains{" "}
+              {config.promotionGrowthPerRound ?? 1} power (the gold ring
+              fills). {config.promotionSoldierAt ?? 4} power → Soldier (S:
+              moves 2, can charge and capture by landing).{" "}
+              {config.promotionChampionAt ?? 8} → Champion (C: moves 3).
+              Tokens off their half don&apos;t grow (grey ring).
+              <div className="mt-1.5 flex flex-col gap-0.5">
+                {([0, 1] as const).map((seat) => {
+                  const np = nextPromotion(Object.values(state.pieces), seat, config);
+                  return (
+                    <div key={seat} className={SEAT_COLORS[seat].text}>
+                      {seatName(seat)}:{" "}
+                      {np
+                        ? `${np.count} token${np.count === 1 ? "" : "s"} → ${np.rank} in ${np.rounds} round${np.rounds === 1 ? "" : "s"}`
+                        : "nothing growing (no tokens below Champion on home half)"}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           </>
           )}
 
@@ -986,6 +1052,15 @@ export default function GamePage() {
             Killbox (death){" "}
             <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#5c4d3a] mr-1 align-middle" />{" "}
             Fortress (no push)
+            {config.promotionMode && (
+              <>
+                {" "}
+                <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#3a2329] border border-[#6b3a40] mr-1 align-middle" />{" "}
+                Red home{" "}
+                <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#1d2c5c] border border-[#3a5aa0] mr-1 align-middle" />{" "}
+                Blue home
+              </>
+            )}
             {config.deployEnabled && (
               <>
                 {" "}
