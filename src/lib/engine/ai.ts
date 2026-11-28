@@ -3,6 +3,7 @@
 
 import { Game } from "./game";
 import { greedyMarginMove } from "./ai-multi";
+import { promotionGreedyMove } from "./ai-promotion";
 import { DIRS, hexDist } from "./hex";
 import type { GameState, Move, Piece } from "./types";
 
@@ -37,6 +38,13 @@ export function aiChooseMove(
   // Trail free-for-all (3-4 players) has its own AI; everything below
   // is the 2-player AI, unchanged.
   if (game.playerCount > 2) return greedyMarginMove(game, state);
+
+  // Promotion has its own greedy AI: the minimax below knows nothing
+  // about ranks, power, or round-end growth, and its branching factor
+  // here (~100+ moves) would make it unusably slow.
+  if (game.board.config.promotionMode) {
+    return promotionGreedyMove(game, state, difficulty);
+  }
 
   const moves = game.allMoves(state);
   if (!moves.length) return null;
@@ -593,4 +601,6 @@ function restoreState(state: GameState, snap: GameState): void {
   state.totalDeployed = [...snap.totalDeployed];
   state.deadCells = [...(snap.deadCells ?? [])];
   state.eliminated = [...(snap.eliminated ?? [])];
+  state.promotionQuietRounds = snap.promotionQuietRounds ?? 0;
+  state.promotionRoundHadCapture = snap.promotionRoundHadCapture ?? false;
 }

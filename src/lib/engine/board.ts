@@ -71,7 +71,15 @@ export class Board {
     const p1: Hex[] = [];
     const n = config.piecesPerPlayer;
 
-    if (config.startLayout === "spread") {
+    if (config.promotionMode) {
+      // Promotion starts: the n outer-ring hexes closest in angle to
+      // east (seat 0) and west (seat 1). This is the sim's placement
+      // (hexring_promotion_v1.py _place_tokens); at radius 5, n=6 it
+      // reproduces the rulesheet's six-token arcs exactly.
+      const [s0, s1] = promotionStartPositions(config.boardRadius, n);
+      p0.push(...s0);
+      p1.push(...s1);
+    } else if (config.startLayout === "spread") {
       for (let i = 0; i < n; i++) {
         p0.push(ring[(i * 2) % ring.length]);
         p1.push(ring[(half + i * 2) % ring.length]);
@@ -120,4 +128,36 @@ export class Board {
     if (player !== undefined) return this.deployZone[player].has(key);
     return this.deployZone[0].has(key) || this.deployZone[1].has(key);
   }
+}
+
+/** Promotion start arcs (see Board): outer-ring hexes nearest east / west. */
+export function promotionStartPositions(
+  radius: number,
+  count: number
+): [Hex[], Hex[]] {
+  const outer = hexRing(radius);
+  const ang = (h: Hex): number =>
+    Math.atan2(1.5 * h.r, Math.sqrt(3) * h.q + (Math.sqrt(3) / 2) * h.r);
+  const angDist = (a: number, center: number): number => {
+    const d = Math.abs(a - center) % (2 * Math.PI);
+    return Math.min(d, 2 * Math.PI - d);
+  };
+  const pick = (center: number, taken: Set<string>): Hex[] => {
+    const ordered = [...outer].sort(
+      (a, b) => angDist(ang(a), center) - angDist(ang(b), center)
+    );
+    const chosen: Hex[] = [];
+    for (const h of ordered) {
+      if (chosen.length >= count) break;
+      const k = hexKey(h.q, h.r);
+      if (taken.has(k)) continue;
+      taken.add(k);
+      chosen.push(h);
+    }
+    return chosen;
+  };
+  const taken = new Set<string>();
+  const east = pick(0, taken);
+  const west = pick(Math.PI, taken);
+  return [east, west];
 }

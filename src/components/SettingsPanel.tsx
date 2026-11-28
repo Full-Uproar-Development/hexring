@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import type { GameConfig, WinCondition, StartLayout, TileType } from "@/lib/engine";
-import { DEFAULT_CONFIG } from "@/lib/engine";
+import type { GameConfig, WinCondition, StartLayout, TileType, PromotionParams } from "@/lib/engine";
+import { DEFAULT_CONFIG, PROMOTION_DEFAULTS, promotionConfigFor, promotionParamsOf } from "@/lib/engine";
 import BoardEditor from "./BoardEditor";
 
 interface SettingsPanelProps {
@@ -60,11 +60,41 @@ function Toggle({
   );
 }
 
+function SelectInput({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  options: number[];
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-2 text-sm">
+      <span className="text-gray-300">{label}</span>
+      <select
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="bg-[#1a1a2e] text-gray-200 border border-[#555] rounded px-1 py-0.5 text-xs"
+      >
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {o}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export default function SettingsPanel({ config, onApply }: SettingsPanelProps) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<GameConfig>({ ...config });
   const [useCustomBoard, setUseCustomBoard] = useState(!!config.customTiles);
   const [customTiles, setCustomTiles] = useState<Record<string, TileType>>(config.customTiles ?? {});
+  const [promo, setPromo] = useState<PromotionParams>(() => promotionParamsOf(config));
 
   const set = <K extends keyof GameConfig>(key: K, val: GameConfig[K]) =>
     setDraft((d) => ({ ...d, [key]: val }));
@@ -76,12 +106,105 @@ export default function SettingsPanel({ config, onApply }: SettingsPanelProps) {
           setDraft({ ...config });
           setUseCustomBoard(!!config.customTiles);
           setCustomTiles(config.customTiles ?? {});
+          setPromo(promotionParamsOf(config));
           setOpen(true);
         }}
         className="w-full py-2 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 hover:text-gray-200 transition-all"
       >
         Settings
       </button>
+    );
+  }
+
+  // Promotion mode has its own panel: the standard board / win /
+  // push / jump sections do not apply to it (its rules live in the
+  // parameters below), so they are hidden rather than left misleading.
+  if (draft.promotionMode) {
+    const championFloor =
+      promo.soldierAt >= 8 ? 10 : promo.soldierAt >= 6 ? 8 : 6;
+    return (
+      <div className="bg-[#16213e] border-2 border-[#555] rounded-xl p-4 space-y-3">
+        <div className="text-sm font-bold text-gray-300 mb-2">Promotion Settings</div>
+        <div className="text-xs text-gray-500 leading-relaxed">
+          Everyone starts as a Pawn. End a round on your own half to gain
+          power and promote; Soldiers and Champions capture by landing.
+        </div>
+        <SelectInput
+          label="Board size (side)"
+          value={promo.side}
+          options={[6, 7, 8]}
+          onChange={(v) => setPromo((p) => ({ ...p, side: v as 6 | 7 | 8 }))}
+        />
+        <SelectInput
+          label="Pieces per side"
+          value={promo.piecesPerSide}
+          options={[5, 6, 7, 8]}
+          onChange={(v) => setPromo((p) => ({ ...p, piecesPerSide: v }))}
+        />
+        <SelectInput
+          label="Soldier at power"
+          value={promo.soldierAt}
+          options={[3, 4, 5]}
+          onChange={(v) => setPromo((p) => ({ ...p, soldierAt: v }))}
+        />
+        <SelectInput
+          label="Champion at power"
+          value={promo.championAt}
+          options={[6, 8, 10]}
+          onChange={(v) => setPromo((p) => ({ ...p, championAt: v }))}
+        />
+        {promo.championAt <= promo.soldierAt && (
+          <div className="text-xs text-amber-400">
+            Champion must stay above Soldier — it will be raised to{" "}
+            {championFloor} on apply.
+          </div>
+        )}
+        <SelectInput
+          label="Growth per round"
+          value={promo.growthPerRound}
+          options={[1, 2]}
+          onChange={(v) => setPromo((p) => ({ ...p, growthPerRound: v as 1 | 2 }))}
+        />
+        <Toggle
+          label="Charge enabled"
+          checked={promo.chargeEnabled}
+          onChange={(v) => setPromo((p) => ({ ...p, chargeEnabled: v }))}
+        />
+        <Toggle
+          label="Landing capture enabled"
+          checked={promo.landingEnabled}
+          onChange={(v) => setPromo((p) => ({ ...p, landingEnabled: v }))}
+        />
+        {!promo.landingEnabled && (
+          <div className="text-xs text-amber-400">
+            Landing off reproduces the old stall (30/30 draws in self-play)
+            — the demonstration toggle.
+          </div>
+        )}
+        <div className="flex gap-2 pt-2">
+          <button
+            onClick={() => {
+              onApply(promotionConfigFor(promo));
+              setOpen(false);
+            }}
+            className="flex-1 py-2 text-sm cursor-pointer border-2 border-emerald-700 rounded-md bg-[#1a1a2e] text-emerald-400 hover:bg-emerald-900/30 hover:border-emerald-500 transition-all"
+          >
+            Apply & Reset
+          </button>
+          <button
+            onClick={() => setPromo({ ...PROMOTION_DEFAULTS })}
+            className="py-2 px-3 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 transition-all"
+          >
+            Defaults
+          </button>
+          <button
+            onClick={() => setOpen(false)}
+            className="py-2 px-3 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 transition-all"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
     );
   }
 
