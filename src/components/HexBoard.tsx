@@ -12,6 +12,7 @@ import {
 import type { Piece, Move, GameConfig, PlayerId } from "@/lib/engine";
 import { DEFAULT_CONFIG } from "@/lib/engine";
 import { SEAT_COLORS, ELIMINATED_PIECE } from "./seatColors";
+import { promoProgress, RANK_LETTERS } from "./promotionInfo";
 
 function hexPoints(cx: number, cy: number, size: number): string {
   const pts: string[] = [];
@@ -122,6 +123,9 @@ export default function HexBoard({
         else if (fortressCells.has(ck)) { fill = "#5c4d3a"; stroke = "#8B7355"; }
         else if (redDeploy.has(ck)) { fill = "#2e1a1a"; stroke = "#6b2d2d"; }
         else if (blueDeploy.has(ck)) { fill = "#1a1a2e"; stroke = "#2d2d6b"; }
+        // Promotion: shade each seat's home half, where its tokens grow
+        else if (config.promotionMode && q > 0) { fill = "#3a2329"; stroke = "#6b3a40"; }
+        else if (config.promotionMode && q < 0) { fill = "#1d2c5c"; stroke = "#3a5aa0"; }
         cellList.push({ q, r, fill, stroke });
       }
 
@@ -391,35 +395,55 @@ export default function HexBoard({
                 {p.kind === "scout" ? "S" : "H"}
               </text>
             )}
-            {/* Promotion mode: rank letter + power (S = Soldier, C = Champion;
-                Pawns show just their power as dots). */}
-            {config.promotionMode && (p.promotionRank ?? 0) > 0 && (
-              <text
-                x={0}
-                y={1}
-                textAnchor="middle"
-                dominantBaseline="central"
-                fontSize="11"
-                fontWeight="bold"
-                fill="#fff"
-                stroke="rgba(0,0,0,0.6)"
-                strokeWidth="0.4"
-              >
-                {p.promotionRank === 1 ? "S" : "C"}
-              </text>
-            )}
-            {config.promotionMode && (p.promotionPower ?? 0) > 0 && (
-              <text
-                x={0}
-                y={8}
-                textAnchor="middle"
-                fontSize="7"
-                fontWeight="bold"
-                fill="#ffe9a8"
-              >
-                {p.promotionPower}
-              </text>
-            )}
+            {/* Promotion mode: rank letter (P/S/C), a ring filling toward
+                the next rank (gold while on its home half and growing,
+                grey while away), and power/next underneath. */}
+            {config.promotionMode && (() => {
+              const pr = promoProgress(p, config);
+              const ringR = 13.5;
+              const circ = 2 * Math.PI * ringR;
+              const ringColor = pr.rank === 2 ? "#ffd75e" : pr.home ? "#ffd75e" : "#7a7f8c";
+              return (
+                <>
+                  <circle r={ringR} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="2.5" />
+                  {pr.fraction > 0 && (
+                    <circle
+                      r={ringR}
+                      fill="none"
+                      stroke={ringColor}
+                      strokeWidth="2.5"
+                      strokeDasharray={`${pr.fraction * circ} ${circ}`}
+                      transform="rotate(-90)"
+                      strokeLinecap="round"
+                    />
+                  )}
+                  <text
+                    x={0}
+                    y={1}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={pr.rank === 0 ? "8" : "11"}
+                    fontWeight="bold"
+                    fill="#fff"
+                    stroke="rgba(0,0,0,0.6)"
+                    strokeWidth="0.4"
+                    opacity={pr.rank === 0 ? 0.75 : 1}
+                  >
+                    {RANK_LETTERS[pr.rank]}
+                  </text>
+                  <text
+                    x={0}
+                    y={ringR + 7}
+                    textAnchor="middle"
+                    fontSize="7"
+                    fontWeight="bold"
+                    fill={pr.home || pr.rank === 2 ? "#ffe9a8" : "#9aa0ad"}
+                  >
+                    {pr.next === null ? `${pr.power}` : `${pr.power}/${pr.next}`}
+                  </text>
+                </>
+              );
+            })()}
           </g>
         );
       })}
