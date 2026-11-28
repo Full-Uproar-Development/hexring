@@ -39,6 +39,10 @@ export class Game {
           q: pos.q,
           r: pos.r,
           ...(kind ? { kind } : {}),
+          // Promotion: every token starts as a Pawn with 0 power.
+          ...(this.board.config.promotionMode
+            ? { promotionRank: 0 as const, promotionPower: 0 }
+            : {}),
         };
         id++;
       }
@@ -55,6 +59,8 @@ export class Game {
       totalDeployed: Array(seats).fill(0),
       deadCells: [],
       eliminated: [],
+      promotionQuietRounds: 0,
+      promotionRoundHadCapture: false,
     };
     // Record initial position
     this.recordPosition(state);
@@ -278,10 +284,192 @@ export class Game {
     return anyOther ? filtered : moves;
   }
 
+  // --- Promotion mode ---
+
+  /**
+   * Promotion (sim-validated 2026-11-27): tokens ending a round on
+   * their own half (seat 0: q > 0, seat 1: q < 0; q == 0 counts for
+   * neither) gain power and promote — Soldier at promotionSoldierAt,
+   * Champion at promotionChampionAt. Promotion is permanent. Public
+   * so the AI can score a simulated round-end the same way.
+   */
+  applyPromotionGrowth(state: GameState): void {
+    const cfg = this.board.config;
+    const soldierAt = cfg.promotionSoldierAt ?? 4;
+    const championAt = cfg.promotionChampionAt ?? 8;
+    const gain = cfg.promotionGrowthPerRound ?? 1;
+    for (const piece of Object.values(state.pieces)) {
+      const home = piece.player === 0 ? piece.q > 0 : piece.q < 0;
+      if (!home) continue;
+      const power = (piece.promotionPower ?? 0) + gain;
+      piece.promotionPower = power;
+      if (power >= championAt) piece.promotionRank = 2;
+      else if (power >= soldierAt) piece.promotionRank = 1;
+    }
+  }
+
+  /** Promotion: a hex a token may stand on — on the board, not the Pit. */
+  private promotionPlayable(state: GameState, q: number, r: number): boolean {
+    return (
+      this.board.onBoard(q, r) &&
+      !this.board.isKillbox(q, r) &&
+      !this.occupied(state, q, r)
+    );
+  }
+
+  private promotionEnemyAt(
+    state: GameState,
+    player: PlayerId,
+    q: number,
+    r: number
+  ): Piece | undefined {
+    const p = this.piecesAt(state, q, r)[0];
+    return p && p.player !== player ? p : undefined;
+  }
+
+  /**
+   * Promotion move generation, ported from hexring_promotion_v1.py
+   * (legal_moves), minus the surround rule the rulesheet cut
+   * (~0 captures everywhere) and with Charge / landing capture as
+   * the config toggles say:
+   * - MOVE: BFS up to rank+1 hexes through empty playable hexes.
+   * - LAND_CAPTURE (Soldier/Champion, toggle on): move onto an enemy
+   *   hex within range, path clear, and remove it.
+   * - PUSH (any rank): shove an adjacent enemy 1 hex straight away
+   *   and step into its hex; Pit / off-board destroys it.
+   * - CHARGE (Soldier/Champion, toggle on): straight 1..range, then
+   *   shove the enemy just past the stopping hex the same way.
+   */
+  private genPromotionMoves(state: GameState, piece: Piece): Move[] {
+    const cfg = this.board.config;
+    const moves: Move[] = [];
+    const pid = piece.player;
+    const rank = piece.promotionRank ?? 0;
+    const range = rank + 1;
+
+    // Plain moves: BFS through empty playable hexes.
+    const seen = new Set<string>([hexKey(piece.q, piece.r)]);
+    let frontier: [number, number][] = [[piece.q, piece.r]];
+    for (let step = 0; step < range; step++) {
+      const next: [number, number][] = [];
+      for (const [cq, cr] of frontier) {
+        for (const [dq, dr] of DIRS) {
+          const nq = cq + dq;
+          const nr = cr + dr;
+          const key = hexKey(nq, nr);
+          if (seen.has(key) || !this.promotionPlayable(state, nq, nr)) continue;
+          seen.add(key);
+          next.push([nq, nr]);
+          moves.push({ type: "MOVE", pieceId: piece.id, destQ: nq, destR: nr });
+        }
+      }
+      frontier = next;
+    }
+
+    // Landing capture: BFS again, enemy hexes are terminal destinations.
+    if (cfg.promotionLandingEnabled && rank >= 1) {
+      const seen2 = new Set<string>([hexKey(piece.q, piece.r)]);
+      let frontier2: [number, number][] = [[piece.q, piece.r]];
+      for (let step = 0; step < range; step++) {
+        const next2: [number, number][] = [];
+        for (const [cq, cr] of frontier2) {
+          for (const [dq, dr] of DIRS) {
+            const nq = cq + dq;
+            const nr = cr + dr;
+            const key = hexKey(nq, nr);
+            if (
+              seen2.has(key) ||
+              !this.board.onBoard(nq, nr) ||
+              this.board.isKillbox(nq, nr)
+            )
+              continue;
+            seen2.add(key);
+            const foe = this.promotionEnemyAt(state, pid, nq, nr);
+            if (foe) {
+              moves.push({
+                type: "LAND_CAPTURE",
+                pieceId: piece.id,
+                destQ: nq,
+                destR: nr,
+                targetId: foe.id,
+                isCapture: true,
+              });
+            } else if (!this.occupied(state, nq, nr)) {
+              next2.push([nq, nr]);
+            }
+          }
+        }
+        frontier2 = next2;
+      }
+    }
+
+    // Push: adjacent enemy, shove 1 hex straight away.
+    for (const [dq, dr] of DIRS) {
+      const aq = piece.q + dq;
+      const ar = piece.r + dr;
+      const foe = this.promotionEnemyAt(state, pid, aq, ar);
+      if (!foe) continue;
+      const bq = aq + dq;
+      const br = ar + dr;
+      const offBoard = !this.board.onBoard(bq, br);
+      const intoPit = !offBoard && this.board.isKillbox(bq, br);
+      if (offBoard || intoPit || this.promotionPlayable(state, bq, br)) {
+        moves.push({
+          type: "PUSH",
+          pieceId: piece.id,
+          destQ: aq,
+          destR: ar,
+          targetId: foe.id,
+          pushDest: [bq, br],
+          isCapture: offBoard || intoPit,
+        });
+      }
+    }
+
+    // Charge: straight line, stop, shove the enemy just past the stop.
+    if (cfg.promotionChargeEnabled && rank >= 1) {
+      for (const [dq, dr] of DIRS) {
+        let cq = piece.q;
+        let cr = piece.r;
+        for (let step = 0; step < range; step++) {
+          cq += dq;
+          cr += dr;
+          if (!this.promotionPlayable(state, cq, cr)) break;
+          const fq = cq + dq;
+          const fr = cr + dr;
+          const foe = this.promotionEnemyAt(state, pid, fq, fr);
+          if (!foe) continue;
+          const bq = fq + dq;
+          const br = fr + dr;
+          const offBoard = !this.board.onBoard(bq, br);
+          const intoPit = !offBoard && this.board.isKillbox(bq, br);
+          if (offBoard || intoPit || this.promotionPlayable(state, bq, br)) {
+            moves.push({
+              type: "CHARGE",
+              pieceId: piece.id,
+              destQ: cq,
+              destR: cr,
+              targetId: foe.id,
+              pushDest: [bq, br],
+              isCapture: offBoard || intoPit,
+            });
+          }
+        }
+      }
+    }
+
+    return moves;
+  }
+
   private genMovesInner(state: GameState, piece: Piece): Move[] {
     const moves: Move[] = [];
     const pid = piece.player;
     const cfg = this.board.config;
+
+    // PROMOTION — its own move set (above); nothing else applies.
+    if (cfg.promotionMode) {
+      return this.genPromotionMoves(state, piece);
+    }
 
     // TRAIL — the only move: travel up to trailMoveRange hexes through
     // empty, live, non-pit hexes (BFS; pieces, pits and dead hexes all
@@ -641,6 +829,12 @@ export class Game {
     for (const piece of Object.values(state.pieces)) {
       if (piece.player === p) moves.push(...this.genMoves(state, piece));
     }
+    // Promotion: a seat with no legal move passes its turn (the sim's
+    // [('pass',)]), so rounds — and growth — keep their shape instead
+    // of the turn being skipped outright.
+    if (this.board.config.promotionMode && moves.length === 0) {
+      moves.push({ type: "PASS", pieceId: -1, destQ: 0, destR: 0 });
+    }
     // DEPLOY moves — place a reserve piece on an empty hex in player's deploy zone
     const zone = this.board.deployZone[p];
     if (this.board.config.deployEnabled && zone && state.reservePieces[p] > 0) {
@@ -696,6 +890,19 @@ export class Game {
       piece.q = move.destQ;
       piece.r = move.destR;
       this.applyPush(state, move.targetId!, move.pushDest!, move.chainPushIds);
+    } else if (move.type === "LAND_CAPTURE") {
+      // Promotion: the enemy on the destination hex is removed.
+      delete state.pieces[move.targetId!];
+      piece.q = move.destQ;
+      piece.r = move.destR;
+    } else if (move.type === "CHARGE") {
+      // Promotion: move to the stopping hex, then shove the enemy
+      // just past it (Pit / off-board destroys it, via applyPush).
+      piece.q = move.destQ;
+      piece.r = move.destR;
+      this.applyPush(state, move.targetId!, move.pushDest!);
+    } else if (move.type === "PASS") {
+      // Promotion: a seat with no legal move passes; nothing moves.
     } else if (move.type === "JUMP") {
       piece.q = move.destQ;
       piece.r = move.destR;
@@ -785,6 +992,12 @@ export class Game {
   // --- Execute a full turn (apply + check win + switch player) ---
 
   executeTurn(move: Move): TurnResult {
+    // Promotion: enemy count before the move, so the round-end code
+    // below can tell whether this move captured anything.
+    const moverBefore = this.state.currentPlayer;
+    const enemyBefore = this.board.config.promotionMode
+      ? this.pieceCount(this.state, (1 - moverBefore) as 0 | 1)
+      : 0;
     // Fair Start: remember the first move of the game (Trail only).
     if (
       this.board.config.trailMode &&
@@ -813,6 +1026,31 @@ export class Game {
       this.state.winReason =
         w === 0 ? "Red wins!" : w === 1 ? "Blue wins!" : "Draw!";
       return { winner: w, winReason: this.state.winReason };
+    }
+
+    // Promotion: after seat 1 moves the round ends — home tokens grow,
+    // the quiet-round clock advances, and a long quiet stretch draws.
+    // (A capture anywhere in the round resets the clock.) Turns are
+    // never skipped in Promotion: a seat with no moves passes.
+    if (this.board.config.promotionMode) {
+      const mover = this.state.currentPlayer;
+      const enemyAfter = this.pieceCount(this.state, (1 - mover) as 0 | 1);
+      if (enemyAfter < enemyBefore) this.state.promotionRoundHadCapture = true;
+      if (mover === 1) {
+        this.applyPromotionGrowth(this.state);
+        this.state.promotionQuietRounds = this.state.promotionRoundHadCapture
+          ? 0
+          : (this.state.promotionQuietRounds ?? 0) + 1;
+        this.state.promotionRoundHadCapture = false;
+        const quiet = this.state.promotionQuietRounds ?? 0;
+        if (quiet >= (this.board.config.promotionStalemateRounds ?? 50)) {
+          this.state.winner = "draw";
+          this.state.winReason = `No capture for ${quiet} rounds — Draw!`;
+          return { winner: "draw", winReason: this.state.winReason };
+        }
+      }
+      this.state.currentPlayer = (1 - this.state.currentPlayer) as 0 | 1;
+      return { winner: null };
     }
 
     // Trail: play passes to the next seat still in the game; a seat that
@@ -886,6 +1124,8 @@ export class Game {
       deadCells: [...(state.deadCells ?? [])],
       eliminated: [...(state.eliminated ?? [])],
       firstMove: state.firstMove ? { ...state.firstMove } : undefined,
+      promotionQuietRounds: state.promotionQuietRounds ?? 0,
+      promotionRoundHadCapture: state.promotionRoundHadCapture ?? false,
     };
   }
 }
@@ -923,6 +1163,17 @@ function validateConfig(board: Board): void {
     const sorted = [...cfg.turnOrder].sort((a, b) => a - b);
     if (sorted.length !== n || sorted.some((p, i) => p !== i)) {
       throw new Error(`turnOrder must list each seat 0-${n - 1} exactly once`);
+    }
+  }
+  if (cfg.promotionMode) {
+    if (n !== 2) throw new Error("Promotion is 2-player only");
+    if (cfg.trailMode) throw new Error("Promotion and Trail cannot combine");
+    if (cfg.winCondition !== "eliminate_all") {
+      throw new Error("Promotion needs winCondition eliminate_all");
+    }
+    if (cfg.deployEnabled) throw new Error("deploy is not a Promotion mechanic");
+    if ((cfg.promotionChampionAt ?? 8) <= (cfg.promotionSoldierAt ?? 4)) {
+      throw new Error("Promotion Champion threshold must be above Soldier");
     }
   }
 }

@@ -4,7 +4,7 @@ import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import HexBoard from "./HexBoard";
 import SettingsPanel from "./SettingsPanel";
 import { Game } from "@/lib/engine";
-import { DEFAULT_CONFIG, TRAIL_CONFIG, MINI_CONFIG, withTrailPieces, generatedTrailConfig } from "@/lib/engine";
+import { DEFAULT_CONFIG, TRAIL_CONFIG, MINI_CONFIG, PROMOTION_CONFIG, withTrailPieces, generatedTrailConfig } from "@/lib/engine";
 import { TRAIL_FFA_PRESETS, findTrailFfaPreset, seatName, MAX_PLAYERS } from "@/lib/engine";
 import type { TrailPiecesVariant } from "@/lib/engine";
 import { aiChooseMove } from "@/lib/engine/ai";
@@ -42,6 +42,9 @@ function loadSettings(): { config: GameConfig; seatModes: PlayerMode[]; difficul
     // Fair Start shipped after some saves: a saved Trail config that
     // predates the field gets the rule, as Trail presets carry it
     if (config.trailMode && !("fairStart" in saved.config)) config.fairStart = true;
+    // Promotion shipped after some saves: a saved Promotion config
+    // predating a field gets the preset's value for it.
+    if (config.promotionMode) config = { ...PROMOTION_CONFIG, ...saved.config };
     try {
       new Game(config);
     } catch {
@@ -149,6 +152,17 @@ export default function GamePage() {
   const redKills = (piecesPerPlayer + blueTotalDeployed) - blueCount;
   const blueKills = (piecesPerPlayer + redTotalDeployed) - redCount;
 
+  // Promotion scoreboard: ranks and power per seat, plus the round.
+  const promoSummary = (player: 0 | 1) => {
+    const pcs = Object.values(state.pieces).filter((p) => p.player === player);
+    const soldiers = pcs.filter((p) => (p.promotionRank ?? 0) === 1).length;
+    const champions = pcs.filter((p) => (p.promotionRank ?? 0) === 2).length;
+    const power = pcs.reduce((s, p) => s + (p.promotionPower ?? 0), 0);
+    return `${soldiers} Sld · ${champions} Chp · ${power} pow`;
+  };
+  const promoRound = Math.max(1, Math.ceil(state.turnCount / 2));
+  const promoQuiet = state.promotionQuietRounds ?? 0;
+
   // --- Finalize a move (apply game state, update messages) ---
   const finishMove = useCallback(
     (move: Move, desc: string, game: Game) => {
@@ -202,7 +216,9 @@ export default function GamePage() {
         if (!game.board.onBoard(pq, pr))
           desc = `${name} PUSHES enemy OFF THE BOARD!`;
         else if (game.board.isKillbox(pq, pr))
-          desc = `${name} PUSHES enemy INTO KILLBOX!`;
+          desc = config.promotionMode
+            ? `${name} PUSHES enemy INTO THE PIT!`
+            : `${name} PUSHES enemy INTO KILLBOX!`;
         else desc = `${name} pushes enemy to (${pq},${pr})`;
       } else if (move.type === "JUMP") {
         desc = move.isCapture
@@ -214,6 +230,17 @@ export default function GamePage() {
         desc = `${name} CHAIN JUMPS (${move.chainTargets!.length} hops)`;
         if (move.enemyKills) desc += ` — ${move.enemyKills} CAPTURED!`;
         if (move.followUpPush) desc += " + PUSH!";
+      } else if (move.type === "LAND_CAPTURE") {
+        desc = `${name} LANDS ON the enemy and CAPTURES it!`;
+      } else if (move.type === "CHARGE") {
+        const [pq, pr] = move.pushDest!;
+        if (!game.board.onBoard(pq, pr))
+          desc = `${name} CHARGES and shoves the enemy OFF THE BOARD!`;
+        else if (game.board.isKillbox(pq, pr))
+          desc = `${name} CHARGES and shoves the enemy INTO THE PIT!`;
+        else desc = `${name} CHARGES and shoves the enemy to (${pq},${pr})`;
+      } else if (move.type === "PASS") {
+        desc = `${name} has no moves and passes`;
       } else if (move.type === "DEPLOY") {
         desc = `${name} DEPLOYS reinforcement to (${move.destQ},${move.destR})`;
       }
@@ -252,8 +279,30 @@ export default function GamePage() {
 
       finishMove(move, desc, game);
     },
-    [playerName, finishMove]
+    [playerName, finishMove, config.promotionMode]
   );
+
+  // --- Promotion: a human seat with no legal move passes automatically
+  // (the engine offers a single PASS move); without this the human
+  // would be stuck clicking a board with no valid destination.
+  const passing = useRef(false);
+  useEffect(() => {
+    if (!config.promotionMode || state.winner !== null) return;
+    if (isAI(state.currentPlayer)) return;
+    const game = gameRef.current;
+    const moves = game.allMoves(game.state);
+    if (moves.length !== 1 || moves[0].type !== "PASS") return;
+    if (passing.current) return;
+    passing.current = true;
+    const timer = setTimeout(() => {
+      executeMove(moves[0], game, game.state);
+      passing.current = false;
+    }, 400);
+    return () => {
+      clearTimeout(timer);
+      passing.current = false;
+    };
+  }, [state, config.promotionMode, isAI, executeMove]);
 
   // --- AI turn ---
   useEffect(() => {
@@ -325,9 +374,26 @@ export default function GamePage() {
       const baseMoves = matchingMoves.filter((m) => !m.followUpPush);
       const pushVariants = matchingMoves.filter((m) => !!m.followUpPush);
 
-      // Pick the best base move (prefer chain push over simple push)
+      // Pick the best base move (prefer chain push over simple push).
+      // Promotion: several move types can share one destination hex
+      // (a landing capture, a charge and a push all end on the enemy
+      // or past it), and a click cannot tell them apart — take the
+      // strongest action there: capture, then charge, then push, then
+      // a plain move. The How to Play text says so.
+      const typeRank = (m: Move) =>
+        m.type === "LAND_CAPTURE"
+          ? 0
+          : m.type === "CHARGE"
+            ? 1
+            : m.type === "PUSH"
+              ? 2
+              : m.type === "MOVE"
+                ? 3
+                : 4;
       const clickedMove = baseMoves.length > 1
-        ? baseMoves.sort((a, b) => {
+        ? [...baseMoves].sort((a, b) => {
+            const byType = typeRank(a) - typeRank(b);
+            if (byType !== 0) return byType;
             const scoreA = (a.chainPushIds && a.chainPushIds.length > 1 ? 2 : 0);
             const scoreB = (b.chainPushIds && b.chainPushIds.length > 1 ? 2 : 0);
             return scoreB - scoreA;
@@ -370,9 +436,14 @@ export default function GamePage() {
         const captures = moves.filter(
           (m) =>
             (m.type === "JUMP" && m.isCapture) ||
-            (m.type === "CHAIN_JUMP" && (m.enemyKills ?? 0) > 0)
+            (m.type === "CHAIN_JUMP" && (m.enemyKills ?? 0) > 0) ||
+            m.type === "LAND_CAPTURE" ||
+            (m.type === "CHARGE" && m.isCapture) ||
+            (m.type === "PUSH" && m.isCapture)
         ).length;
-        const pushes = moves.filter((m) => m.type === "PUSH").length;
+        const pushes = moves.filter(
+          (m) => m.type === "PUSH" || m.type === "CHARGE"
+        ).length;
         let msg = `Selected piece. ${moves.length} moves.`;
         if (captures) msg += ` ${captures} capture(s)!`;
         if (pushes) msg += ` ${pushes} push(es).`;
@@ -650,6 +721,13 @@ export default function GamePage() {
               </select>
             </label>
           )}
+          {config.promotionMode && playerCount === 2 && (redMode === "ai" || blueMode === "ai") && (
+            <div className="text-xs text-gray-500">
+              Promotion AI is greedy (level 1 plays looser); it prefers
+              landing captures and charges that destroy, then moves that
+              keep pieces growing at home.
+            </div>
+          )}
 
           {/* Trail piece types (full Trail board only: the special
               slots are defined on the radius-5 starts) */}
@@ -766,6 +844,7 @@ export default function GamePage() {
               </div>
             </div>
           ) : (
+          <>
           <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-4 flex justify-around">
             <div className="text-center">
               <div className="text-sm font-bold text-red-500">
@@ -773,9 +852,11 @@ export default function GamePage() {
               </div>
               <div className="text-4xl font-bold text-red-500">{redCount}</div>
               <div className="text-xs text-gray-500">
-                {config.trailMode
-                  ? `${state.deadCells?.length ?? 0} hexes dead`
-                  : `${redKills}/${killTarget} kills`}
+                {config.promotionMode
+                  ? promoSummary(0)
+                  : config.trailMode
+                    ? `${state.deadCells?.length ?? 0} hexes dead`
+                    : `${redKills}/${killTarget} kills`}
               </div>
               {config.deployEnabled && (
                 <div className="text-xs text-cyan-400 mt-0.5">
@@ -792,9 +873,11 @@ export default function GamePage() {
                 {blueCount}
               </div>
               <div className="text-xs text-gray-500">
-                {config.trailMode
-                  ? "no move = loss"
-                  : `${blueKills}/${killTarget} kills`}
+                {config.promotionMode
+                  ? promoSummary(1)
+                  : config.trailMode
+                    ? "no move = loss"
+                    : `${blueKills}/${killTarget} kills`}
               </div>
               {config.deployEnabled && (
                 <div className="text-xs text-cyan-400 mt-0.5">
@@ -803,6 +886,12 @@ export default function GamePage() {
               )}
             </div>
           </div>
+          {config.promotionMode && (
+            <div className="text-xs text-gray-500 text-center -mt-1">
+              Round {promoRound} · {promoQuiet} quiet round{promoQuiet === 1 ? "" : "s"} (draw at {config.promotionStalemateRounds ?? 50})
+            </div>
+          )}
+          </>
           )}
 
           {/* Status */}
@@ -855,6 +944,18 @@ export default function GamePage() {
             {config.trailMode
               ? "Back to Standard HexRing"
               : "Play Trail — asymmetric pits"}
+          </button>
+          <button
+            onClick={() =>
+              handleConfigChange(
+                config.promotionMode ? DEFAULT_CONFIG : PROMOTION_CONFIG
+              )
+            }
+            className="w-full py-2.5 text-base cursor-pointer border-2 border-violet-700 rounded-md bg-[#1a1a2e] text-violet-400 hover:bg-violet-900/30 hover:border-violet-500 transition-all"
+          >
+            {config.promotionMode
+              ? "Back to Standard HexRing"
+              : "Play Promotion — grow & strike"}
           </button>
           {config.trailMode && (
             <button
@@ -910,7 +1011,9 @@ export default function GamePage() {
               </>
             )}
             <br />
-            {config.winCondition === "first_to_kills"
+            {config.promotionMode
+              ? `Promotion: everyone starts as a Pawn on the ring (the centre is the Pit — no piece may enter it). End a round on your own half (Red: right, Blue: left; the centre line counts for neither side) to gain ${config.promotionGrowthPerRound ?? 1} power — ${config.promotionSoldierAt ?? 4} power = Soldier (S, moves up to 2), ${config.promotionChampionAt ?? 8} = Champion (C, moves up to 3). Pawns move 1 and push only; Soldiers and Champions can also charge (straight move + shove) and capture by landing on an enemy. Push or charge an enemy into the Pit or off the board to destroy it. Destroy all enemy tokens to win; ${config.promotionStalemateRounds ?? 50} rounds with no capture is a draw. Clicking a highlighted hex takes the strongest action there (capture, then charge, then push, then move).`
+              : config.winCondition === "first_to_kills"
               ? `First to ${killTarget} kills wins!`
               : config.winCondition === "last_standing"
                 ? "Reduce opponent to 1 piece to win!"

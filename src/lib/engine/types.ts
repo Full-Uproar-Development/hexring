@@ -17,9 +17,21 @@ export interface Piece {
   q: number;
   r: number;
   kind?: PieceKind; // Trail piece types; absent = soldier
+  // Promotion mode: rank 0 = Pawn, 1 = Soldier, 2 = Champion; power is
+  // the home-grown chips under the token (promotion is permanent).
+  promotionRank?: 0 | 1 | 2;
+  promotionPower?: number;
 }
 
-export type MoveType = "MOVE" | "PUSH" | "JUMP" | "CHAIN_JUMP" | "DEPLOY";
+export type MoveType =
+  | "MOVE"
+  | "PUSH"
+  | "JUMP"
+  | "CHAIN_JUMP"
+  | "DEPLOY"
+  | "CHARGE" // Promotion: straight move + shove the enemy just past the stop hex
+  | "LAND_CAPTURE" // Promotion: Soldier/Champion moves onto an enemy hex, removing it
+  | "PASS"; // Promotion: a seat with no legal move passes its turn
 
 export interface ChainHop {
   q: number;
@@ -81,6 +93,10 @@ export interface GameState {
     destQ: number;
     destR: number;
   };
+  // Promotion mode: full rounds with no capture (a round = both seats
+  // have moved), and whether a capture happened in the current round.
+  promotionQuietRounds?: number;
+  promotionRoundHadCapture?: boolean;
 }
 
 // What executeTurn reports back to the caller.
@@ -170,6 +186,28 @@ export interface GameConfig {
   // the mover with no legal move at all. On in all Trail presets.
   fairStart: boolean;
 
+  // Promotion mode (sim-validated 2026-11-27, hexring_promotion_v1.py):
+  // everyone starts as a Pawn on a ring board with a central Pit;
+  // tokens ending a round on their own half gain power and promote
+  // (Soldier, then Champion); promoted pieces capture by landing on
+  // an enemy. Local play only, like Trail — party/ online rooms
+  // hardcode the standard config and are untouched.
+  promotionMode: boolean;
+  // Power a token needs to reach Soldier (default 4) / Champion (8).
+  // Champion must stay above Soldier; the UI enforces that.
+  promotionSoldierAt: number;
+  promotionChampionAt: number;
+  // Power gained per round by a token standing on its own half (1,
+  // or 2 for the faster-growth test).
+  promotionGrowthPerRound: number;
+  // Ablation toggles: Charge (default on) and landing capture
+  // (default on — off reproduces the old stall, by design).
+  promotionChargeEnabled: boolean;
+  promotionLandingEnabled: boolean;
+  // Consecutive quiet rounds (no capture by either side) that end
+  // the game in a draw. Default 50, as simmed.
+  promotionStalemateRounds: number;
+
   // Which named Trail board this config is, for UI selectors:
   // "trail" (fixed radius-5), "mini" (fixed radius-3), "gen-<radius>"
   // (generated). Undefined for standard/custom games.
@@ -212,6 +250,13 @@ export const DEFAULT_CONFIG: GameConfig = {
   trailMoveRange: 2,
   trailPieces: "uniform",
   fairStart: false,
+  promotionMode: false,
+  promotionSoldierAt: 4,
+  promotionChampionAt: 8,
+  promotionGrowthPerRound: 1,
+  promotionChargeEnabled: true,
+  promotionLandingEnabled: true,
+  promotionStalemateRounds: 50,
   deployEnabled: false,
   deployZone: 3,
   reservePieces: 0,

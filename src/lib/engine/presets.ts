@@ -491,3 +491,133 @@ export function generatedTrailConfig(radius: number, seed: number): GameConfig {
   });
   return { ...config, trailBoardKind: `gen-${radius}` };
 }
+
+// ---------------------------------------------------------------------------
+// PROMOTION v1 — the grow-then-strike variant (sim-validated 2026-11-27,
+// hexring_promotion_v1.py; rulesheet in the Hexring goal files).
+//
+// Board: hex board, side N (radius N-1); the centre 7 hexes (radius 1)
+// are the Pit — unenterable, and a shove into the Pit destroys the
+// piece. Everyone starts as a Pawn on the outer arc of their own half
+// (sim placement, reproduced exactly at side 6). At the end of each
+// round every token on its own half gains power (q > 0 is seat 0's
+// half, q < 0 seat 1's, q == 0 neither) and promotes: Soldier at 4,
+// Champion at 8. Pawns move 1 and push only; Soldiers move up to 2
+// and Champions up to 3, and both may also charge (straight move +
+// shove) and capture by landing on an enemy. Win by destroying all
+// enemy tokens; 50 quiet rounds draws. There is NO surround rule
+// (the sim measured ~0 captures from it, so v1 cut it).
+//
+// The honest sim finding: growth alone does NOT fix the stall —
+// every growth mode without landing capture still stalemated 100%.
+// Growth is the unlock; the landing capture is the fix. Turning
+// landing capture off in the settings reproduces that stall, on
+// purpose, as the demonstration.
+//
+// Local play only, like Trail: party/ online rooms hardcode the
+// standard config and are untouched.
+// ---------------------------------------------------------------------------
+
+export interface PromotionParams {
+  /** Board side: 6, 7 or 8 (radius 5, 6, 7). Default 6. */
+  side: 6 | 7 | 8;
+  /** Tokens per side: 5-8. Default 6. Clamped to the starting arc. */
+  piecesPerSide: number;
+  /** Power for Soldier: 3, 4 or 5. Default 4. */
+  soldierAt: number;
+  /** Power for Champion: 6, 8 or 10; must stay above Soldier. Default 8. */
+  championAt: number;
+  /** Power gained per round on your own half: 1, or 2 (faster growth). */
+  growthPerRound: 1 | 2;
+  /** Charge on/off (default on — the ablation test). */
+  chargeEnabled: boolean;
+  /** Landing capture on/off (default on — off reproduces the stall). */
+  landingEnabled: boolean;
+}
+
+export const PROMOTION_DEFAULTS: PromotionParams = {
+  side: 6,
+  piecesPerSide: 6,
+  soldierAt: 4,
+  championAt: 8,
+  growthPerRound: 1,
+  chargeEnabled: true,
+  landingEnabled: true,
+};
+
+export const PROMOTION_CONFIG: GameConfig = {
+  ...DEFAULT_CONFIG,
+  boardRadius: 5, // side 6
+  killboxRadius: 1, // the central Pit (7 hexes)
+  fortressRing: 0,
+  piecesPerPlayer: 6,
+  winCondition: "eliminate_all",
+  killTarget: 0,
+  pushEnabled: true,
+  pushOffBoard: true,
+  pushIntoKillbox: true,
+  fortressBlocksPush: false,
+  fortressBlocksJump: false,
+  sacrificeJumps: false,
+  chainJumps: false,
+  maxChainLength: 0,
+  jumpOverFriendly: false,
+  jumpOverEnemy: false,
+  captureOnJump: false,
+  chainPush: false,
+  pushAfterJump: false,
+  threefoldRepetition: false, // the 50-quiet-round draw is the clock
+  turnLimit: 0,
+  trailMode: false,
+  fairStart: false,
+  promotionMode: true,
+  promotionSoldierAt: 4,
+  promotionChampionAt: 8,
+  promotionGrowthPerRound: 1,
+  promotionChargeEnabled: true,
+  promotionLandingEnabled: true,
+  promotionStalemateRounds: 50,
+  deployEnabled: false,
+  reservePieces: 0,
+};
+
+/** Build a Promotion config from the settings-panel parameters. */
+export function promotionConfigFor(params: Partial<PromotionParams>): GameConfig {
+  const p: PromotionParams = { ...PROMOTION_DEFAULTS, ...params };
+  // Champion must stay above Soldier: bump to the next legal value.
+  const championAt =
+    p.championAt > p.soldierAt
+      ? p.championAt
+      : p.soldierAt >= 8
+        ? 10
+        : p.soldierAt >= 6
+          ? 8
+          : 6;
+  // The starting arc holds 6 * radius hexes; clamp rather than error.
+  const maxPieces = 6 * (p.side - 1);
+  const piecesPerSide = Math.max(1, Math.min(p.piecesPerSide, maxPieces));
+  return {
+    ...PROMOTION_CONFIG,
+    boardRadius: p.side - 1,
+    piecesPerPlayer: piecesPerSide,
+    promotionSoldierAt: p.soldierAt,
+    promotionChampionAt: championAt,
+    promotionGrowthPerRound: p.growthPerRound,
+    promotionChargeEnabled: p.chargeEnabled,
+    promotionLandingEnabled: p.landingEnabled,
+  };
+}
+
+/** Read the settings-panel parameters back out of a Promotion config. */
+export function promotionParamsOf(config: GameConfig): PromotionParams {
+  const side = Math.min(8, Math.max(6, config.boardRadius + 1)) as 6 | 7 | 8;
+  return {
+    side,
+    piecesPerSide: config.piecesPerPlayer,
+    soldierAt: config.promotionSoldierAt ?? 4,
+    championAt: config.promotionChampionAt ?? 8,
+    growthPerRound: (config.promotionGrowthPerRound ?? 1) as 1 | 2,
+    chargeEnabled: config.promotionChargeEnabled ?? true,
+    landingEnabled: config.promotionLandingEnabled ?? true,
+  };
+}

@@ -256,6 +256,10 @@ export default function HexBoard({
           color = "#f90";
         } else if (m.type === "DEPLOY") {
           color = "#0cf";
+        } else if (m.type === "CHARGE") {
+          color = "#f90";
+        } else if (m.type === "LAND_CAPTURE") {
+          color = "#f44";
         } else {
           color = "#4f4";
         }
@@ -270,6 +274,9 @@ export default function HexBoard({
               ? `chain(${m.enemyKills}kill)`
               : "chain") + pushSuffix,
           DEPLOY: "deploy",
+          CHARGE: m.isCapture ? "charge kill!" : "charge",
+          LAND_CAPTURE: "capture!",
+          PASS: "pass",
         };
 
         return (
@@ -382,6 +389,35 @@ export default function HexBoard({
                 strokeWidth="0.4"
               >
                 {p.kind === "scout" ? "S" : "H"}
+              </text>
+            )}
+            {/* Promotion mode: rank letter + power (S = Soldier, C = Champion;
+                Pawns show just their power as dots). */}
+            {config.promotionMode && (p.promotionRank ?? 0) > 0 && (
+              <text
+                x={0}
+                y={1}
+                textAnchor="middle"
+                dominantBaseline="central"
+                fontSize="11"
+                fontWeight="bold"
+                fill="#fff"
+                stroke="rgba(0,0,0,0.6)"
+                strokeWidth="0.4"
+              >
+                {p.promotionRank === 1 ? "S" : "C"}
+              </text>
+            )}
+            {config.promotionMode && (p.promotionPower ?? 0) > 0 && (
+              <text
+                x={0}
+                y={8}
+                textAnchor="middle"
+                fontSize="7"
+                fontWeight="bold"
+                fill="#ffe9a8"
+              >
+                {p.promotionPower}
               </text>
             )}
           </g>

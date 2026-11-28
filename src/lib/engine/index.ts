@@ -46,6 +46,16 @@ export {
   TRAIL_FFA_PRESETS,
   findTrailFfaPreset,
   generatedTrailConfig,
+  PROMOTION_CONFIG,
+  PROMOTION_DEFAULTS,
+  promotionConfigFor,
+  promotionParamsOf,
 } from "./presets";
-export type { TrailPiecesVariant, TrailBoardSpec, TrailFfaPreset } from "./presets";
+export type {
+  TrailPiecesVariant,
+  TrailBoardSpec,
+  TrailFfaPreset,
+  PromotionParams,
+} from "./presets";
+export { promotionStartPositions } from "./board";
 export { SEAT_NAMES, seatName, MIN_PLAYERS, MAX_PLAYERS } from "./players";
