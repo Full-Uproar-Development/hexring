@@ -75,14 +75,15 @@ function saveSettings(config: GameConfig, seatModes: PlayerMode[], difficulty: A
   } catch { /* ignore */ }
 }
 
-export default function GamePage() {
-  const [config, setConfig] = useState<GameConfig>(() => {
-    if (typeof window !== "undefined") {
-      const saved = loadSettings();
-      if (saved) return saved.config;
-    }
-    return DEFAULT_CONFIG;
-  });
+interface GamePageProps {
+  /** The setup to play; the app shell remounts this page when it changes. */
+  config: GameConfig;
+  /** This variant's default setup (Settings → Defaults). */
+  defaultConfig: GameConfig;
+  onConfigChange: (config: GameConfig) => void;
+}
+
+export default function GamePage({ config, defaultConfig, onConfigChange }: GamePageProps) {
   const gameRef = useRef(new Game(config));
   const [state, setState] = useState<GameState>(() => gameRef.current.state);
   const [selectedPieceId, setSelectedPieceId] = useState<number | null>(null);
@@ -587,28 +588,19 @@ export default function GamePage() {
   }, [playerName]);
 
   // --- Apply new config ---
+  // The app shell stores it and remounts this page with a fresh game.
   const handleConfigChange = useCallback(
     (newConfig: GameConfig) => {
-      let game: Game;
       try {
-        game = new Game(newConfig);
+        new Game(newConfig);
       } catch (e) {
         // e.g. Settings changes that a 3-4 player board can't support
         setMessage(`Can't use those settings: ${(e as Error).message}`);
         return;
       }
-      setConfig(newConfig);
-      gameRef.current = game;
-      setHistory([]);
-      setSelectedPieceId(null);
-      setValidMoves([]);
-      setDeployMode(false);
-      setPendingPush(null);
-      aiThinking.current = false;
-      setMessage(`Settings applied! ${playerName(game.state.currentPlayer)}'s turn.`);
-      setState({ ...game.state });
+      onConfigChange(newConfig);
     },
-    [playerName]
+    [onConfigChange]
   );
 
   // Reset game when a seat switches between Human and AI
@@ -660,11 +652,8 @@ export default function GamePage() {
         : `${playerCount}-player free-for-all — ${seatName(turnOrder[0])} goes first`;
 
   return (
-    <div className="min-h-screen bg-[#1a1a2e] text-gray-200 flex flex-col items-center p-4">
-      <h1 className="text-3xl font-bold tracking-[4px] text-[#e8dcc8] mb-1">
-        HEXRING
-      </h1>
-      <p className="text-sm text-gray-500 mb-3">
+    <div className="w-full flex flex-col items-center">
+      <p className="text-sm text-gray-400 mb-3">
         {playerCount > 2
           ? ffaSubtitle
           : redMode === "ai" && blueMode === "ai"
@@ -766,6 +755,12 @@ export default function GamePage() {
             </div>
           )}
 
+          {/* Trail quick options: players, board, piece types */}
+          {config.trailMode && (
+          <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-3 flex flex-col gap-2">
+          <div className="text-xs text-gray-500 uppercase tracking-wider">
+            Trail options
+          </div>
           {/* Trail piece types (full Trail board only: the special
               slots are defined on the radius-5 starts) */}
           {config.trailMode && config.boardRadius > 3 && playerCount === 2 && (
@@ -848,6 +843,8 @@ export default function GamePage() {
                 <option value="gen-6">Radius 6 · generated</option>
               </select>
             </label>
+          )}
+          </div>
           )}
 
           {/* Scoreboard */}
@@ -995,53 +992,18 @@ export default function GamePage() {
               Deploy Reinforcement ({state.reservePieces?.[state.currentPlayer] ?? 0} left)
             </button>
           )}
-          <a
-            href={`/play/${Math.random().toString(36).slice(2, 8)}`}
-            className="w-full py-2.5 text-base text-center cursor-pointer border-2 border-emerald-700 rounded-md bg-[#1a1a2e] text-emerald-400 hover:bg-emerald-900/30 hover:border-emerald-500 transition-all block"
-          >
-            Play Online
-          </a>
-          <button
-            onClick={() =>
-              handleConfigChange(config.trailMode ? DEFAULT_CONFIG : TRAIL_CONFIG)
-            }
-            className="w-full py-2.5 text-base cursor-pointer border-2 border-amber-700 rounded-md bg-[#1a1a2e] text-amber-400 hover:bg-amber-900/30 hover:border-amber-500 transition-all"
-          >
-            {config.trailMode
-              ? "Back to Standard HexRing"
-              : "Play Trail — asymmetric pits"}
-          </button>
-          <button
-            onClick={() =>
-              handleConfigChange(
-                config.promotionMode ? DEFAULT_CONFIG : PROMOTION_CONFIG
-              )
-            }
-            className="w-full py-2.5 text-base cursor-pointer border-2 border-violet-700 rounded-md bg-[#1a1a2e] text-violet-400 hover:bg-violet-900/30 hover:border-violet-500 transition-all"
-          >
-            {config.promotionMode
-              ? "Back to Standard HexRing"
-              : "Play Promotion — grow & strike"}
-          </button>
-          {config.trailMode && (
-            <button
-              onClick={() =>
-                handleConfigChange(
-                  config.trailMoveRange === 1 && config.boardRadius === 3
-                    ? TRAIL_CONFIG
-                    : MINI_CONFIG
-                )
-              }
-              className="w-full py-2 text-sm cursor-pointer border-2 border-teal-700 rounded-md bg-[#1a1a2e] text-teal-400 hover:bg-teal-900/30 hover:border-teal-500 transition-all"
+          {/* Online play uses the Standard rules only */}
+          {!config.trailMode && !config.promotionMode && (
+            <a
+              href={`/play/${Math.random().toString(36).slice(2, 8)}`}
+              className="w-full py-2.5 text-base text-center cursor-pointer border-2 border-emerald-700 rounded-md bg-[#1a1a2e] text-emerald-400 hover:bg-emerald-900/30 hover:border-emerald-500 transition-all block"
             >
-              {config.trailMoveRange === 1 && config.boardRadius === 3
-                ? "Back to Full Trail"
-                : "Play Trail Mini — 3v3, step 1"}
-            </button>
+              Play Online
+            </a>
           )}
 
           {/* Settings */}
-          <SettingsPanel config={config} onApply={handleConfigChange} />
+          <SettingsPanel config={config} defaults={defaultConfig} onApply={handleConfigChange} />
 
           {/* Legend */}
           <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-3 text-xs leading-relaxed text-gray-400">
