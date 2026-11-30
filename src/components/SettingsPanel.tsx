@@ -1,8 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import type { GameConfig, WinCondition, StartLayout, TileType, PromotionParams } from "@/lib/engine";
-import { DEFAULT_CONFIG, PROMOTION_DEFAULTS, promotionConfigFor, promotionParamsOf } from "@/lib/engine";
+import type { GameConfig, WinCondition, StartLayout, TileType, PromotionParams, IslandParams } from "@/lib/engine";
+import {
+  DEFAULT_CONFIG,
+  PROMOTION_DEFAULTS,
+  promotionConfigFor,
+  promotionParamsOf,
+  ISLAND_DEFAULTS,
+  islandConfigFor,
+  islandParamsOf,
+} from "@/lib/engine";
 import BoardEditor from "./BoardEditor";
 
 interface SettingsPanelProps {
@@ -97,6 +105,7 @@ export default function SettingsPanel({ config, defaults = DEFAULT_CONFIG, onApp
   const [useCustomBoard, setUseCustomBoard] = useState(!!config.customTiles);
   const [customTiles, setCustomTiles] = useState<Record<string, TileType>>(config.customTiles ?? {});
   const [promo, setPromo] = useState<PromotionParams>(() => promotionParamsOf(config));
+  const [island, setIsland] = useState<IslandParams>(() => islandParamsOf(config));
 
   const set = <K extends keyof GameConfig>(key: K, val: GameConfig[K]) =>
     setDraft((d) => ({ ...d, [key]: val }));
@@ -109,6 +118,7 @@ export default function SettingsPanel({ config, defaults = DEFAULT_CONFIG, onApp
           setUseCustomBoard(!!config.customTiles);
           setCustomTiles(config.customTiles ?? {});
           setPromo(promotionParamsOf(config));
+          setIsland(islandParamsOf(config));
           setOpen(true);
         }}
         className="w-full py-2 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 hover:text-gray-200 transition-all"
@@ -121,6 +131,79 @@ export default function SettingsPanel({ config, defaults = DEFAULT_CONFIG, onApp
   // Promotion mode has its own panel: the standard board / win /
   // push / jump sections do not apply to it (its rules live in the
   // parameters below), so they are hidden rather than left misleading.
+  // Island + Slide: its own panel, the settings the brief calls out.
+  if (draft.islandMode) {
+    return (
+      <div className="bg-[#16213e] border-2 border-[#555] rounded-xl p-4 space-y-3">
+        <div className="text-sm font-bold text-gray-300 mb-2">Island + Slide Settings</div>
+        <div className="text-xs text-gray-500 leading-relaxed">
+          Step onto the island ring and you promote. Promoted pieces slide in straight lines.
+        </div>
+        <SelectInput
+          label="Board size (side)"
+          value={island.side}
+          options={[6, 7, 8]}
+          onChange={(v) => setIsland((p) => ({ ...p, side: v as 6 | 7 | 8 }))}
+        />
+        <SelectInput
+          label="Pieces per side"
+          value={island.piecesPerSide}
+          options={[5, 6, 7, 8]}
+          onChange={(v) => setIsland((p) => ({ ...p, piecesPerSide: v }))}
+        />
+        <Toggle
+          label="Island ring promotion"
+          checked={island.islandRing}
+          onChange={(v) => setIsland((p) => ({ ...p, islandRing: v }))}
+        />
+        {!island.islandRing && (
+          <div className="text-xs text-amber-400">
+            Off = plain D2: ranks come from Promotion&apos;s home-half growth instead.
+          </div>
+        )}
+        <Toggle
+          label="Slide (Soldiers and Champions)"
+          checked={island.slideEnabled}
+          onChange={(v) => setIsland((p) => ({ ...p, slideEnabled: v }))}
+        />
+        <Toggle
+          label="Slide-kill (comparison only)"
+          checked={island.slideKill}
+          onChange={(v) => setIsland((p) => ({ ...p, slideKill: v }))}
+        />
+        {island.slideKill && (
+          <div className="text-xs text-amber-400">
+            Slide-kill is the old rule: in sims it made 46.7% of games blowouts
+            (16.7% without). On here for comparison only.
+          </div>
+        )}
+        <div className="flex gap-2 pt-2">
+          <button
+            onClick={() => {
+              onApply(islandConfigFor(island));
+              setOpen(false);
+            }}
+            className="flex-1 py-2 text-sm cursor-pointer border-2 border-emerald-700 rounded-md bg-[#1a1a2e] text-emerald-400 hover:bg-emerald-900/30 hover:border-emerald-500 transition-all"
+          >
+            Apply & Reset
+          </button>
+          <button
+            onClick={() => setIsland({ ...ISLAND_DEFAULTS })}
+            className="py-2 px-3 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 transition-all"
+          >
+            Defaults
+          </button>
+          <button
+            onClick={() => setOpen(false)}
+            className="py-2 px-3 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 transition-all"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (draft.promotionMode) {
     const championFloor =
       promo.soldierAt >= 8 ? 10 : promo.soldierAt >= 6 ? 8 : 6;

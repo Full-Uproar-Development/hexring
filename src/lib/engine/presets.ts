@@ -621,3 +621,71 @@ export function promotionParamsOf(config: GameConfig): PromotionParams {
     landingEnabled: config.promotionLandingEnabled ?? true,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Island + Slide (Buster's best D2 variation; simmed, not yet playtested)
+//
+// "Step onto the island ring and you promote. Promoted pieces slide in
+// straight lines." Promotion v1's board and combat (push, charge,
+// landing capture, Pit, 50 quiet rounds = draw) with D2's closer starts
+// (one ring in from the edge), island-ring promotion instead of growth,
+// and a straight-line slide for promoted pieces that does NOT capture.
+// Slide-kill exists only as an OFF-by-default comparison toggle: with
+// it, 46.7% of simmed games were blowouts; without it, 16.7%.
+// Local play only, like Promotion.
+// ---------------------------------------------------------------------------
+
+export interface IslandParams {
+  /** Board side: 6 (default), 7 or 8. */
+  side: 6 | 7 | 8;
+  /** Tokens per side: 5-8. Default 6. */
+  piecesPerSide: number;
+  /** Island-ring promotion (default on). Off = plain D2 (v1 growth). */
+  islandRing: boolean;
+  /** Soldier/Champion straight-line slide (default on). */
+  slideEnabled: boolean;
+  /** Slide onto an enemy captures it (default OFF — comparison only). */
+  slideKill: boolean;
+}
+
+export const ISLAND_DEFAULTS: IslandParams = {
+  side: 6,
+  piecesPerSide: 6,
+  islandRing: true,
+  slideEnabled: true,
+  slideKill: false,
+};
+
+export const ISLAND_CONFIG: GameConfig = {
+  ...PROMOTION_CONFIG,
+  islandMode: true,
+  islandRing: true,
+  slideEnabled: true,
+  slideKill: false,
+};
+
+/** Build an Island + Slide config from the settings-panel parameters. */
+export function islandConfigFor(params: Partial<IslandParams>): GameConfig {
+  const p: IslandParams = { ...ISLAND_DEFAULTS, ...params };
+  // Starts sit on ring R-1, which holds 6 * (side - 2) hexes.
+  const maxPieces = 6 * (p.side - 2);
+  return {
+    ...ISLAND_CONFIG,
+    boardRadius: p.side - 1,
+    piecesPerPlayer: Math.max(1, Math.min(p.piecesPerSide, maxPieces)),
+    islandRing: p.islandRing,
+    slideEnabled: p.slideEnabled,
+    slideKill: p.slideKill,
+  };
+}
+
+/** Read the settings-panel parameters back out of an Island config. */
+export function islandParamsOf(config: GameConfig): IslandParams {
+  return {
+    side: Math.min(8, Math.max(6, config.boardRadius + 1)) as 6 | 7 | 8,
+    piecesPerSide: config.piecesPerPlayer,
+    islandRing: config.islandRing !== false,
+    slideEnabled: config.slideEnabled !== false,
+    slideKill: !!config.slideKill,
+  };
+}

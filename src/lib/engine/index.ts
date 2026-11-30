@@ -50,12 +50,17 @@ export {
   PROMOTION_DEFAULTS,
   promotionConfigFor,
   promotionParamsOf,
+  ISLAND_CONFIG,
+  ISLAND_DEFAULTS,
+  islandConfigFor,
+  islandParamsOf,
 } from "./presets";
 export type {
   TrailPiecesVariant,
   TrailBoardSpec,
   TrailFfaPreset,
   PromotionParams,
+  IslandParams,
 } from "./presets";
 export { promotionStartPositions } from "./board";
 export { SEAT_NAMES, seatName, MIN_PLAYERS, MAX_PLAYERS } from "./players";

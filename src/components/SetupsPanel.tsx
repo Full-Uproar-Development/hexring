@@ -21,6 +21,8 @@ export function describeSetup(variant: VariantId, config: SetupConfig): string {
     return `radius ${c.radius} · ${pit} · ties ${c.ties === "second" ? "to 2nd player" : "drawn"}`;
   }
   const c = config as GameConfig;
+  if (variant === "island")
+    return `side ${c.boardRadius + 1} · ${c.piecesPerPlayer} pieces · island ${c.islandRing !== false ? "on" : "off"} · slide ${c.slideEnabled !== false ? "on" : "off"}${c.slideKill ? " · slide-kill ON" : ""}`;
   if (variant === "promotion")
     return `side ${c.boardRadius + 1} · ${c.piecesPerPlayer} pieces · Soldier ${c.promotionSoldierAt ?? 4} / Champion ${c.promotionChampionAt ?? 8}`;
   if (variant === "trail") {

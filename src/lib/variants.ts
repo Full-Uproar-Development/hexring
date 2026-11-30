@@ -5,12 +5,12 @@
 // config. The app remembers the last setup used for each variant, so
 // switching tabs returns to it, and keeps a list of named setups.
 
-import { DEFAULT_CONFIG, Game, PROMOTION_CONFIG, TRAIL_CONFIG } from "@/lib/engine";
+import { DEFAULT_CONFIG, Game, ISLAND_CONFIG, PROMOTION_CONFIG, TRAIL_CONFIG } from "@/lib/engine";
 import type { GameConfig } from "@/lib/engine";
 import { CORONA_DEFAULTS, normalizeCoronaConfig } from "@/lib/corona";
 import type { CoronaConfig } from "@/lib/corona";
 
-export type VariantId = "standard" | "trail" | "promotion" | "corona";
+export type VariantId = "standard" | "trail" | "promotion" | "island" | "corona";
 export type MovementVariant = Exclude<VariantId, "corona">;
 
 export interface VariantInfo {
@@ -24,6 +24,7 @@ export const VARIANTS: VariantInfo[] = [
   { id: "standard", name: "Standard", tagline: "Push, jump and chain-capture around the killbox." },
   { id: "trail", name: "Trail", tagline: "Every hex you leave dies. Run out of moves and you lose." },
   { id: "promotion", name: "Promotion", tagline: "Grow your pawns at home, then strike into the Pit." },
+  { id: "island", name: "Island", tagline: "Step onto the island ring and you promote. Promoted pieces slide in straight lines.", isNew: true },
   { id: "corona", name: "Corona", tagline: "Place discs. Each one is judged the moment its ring of six closes.", isNew: true },
 ];
 
@@ -33,6 +34,7 @@ export interface VariantConfigs {
   standard: GameConfig;
   trail: GameConfig;
   promotion: GameConfig;
+  island: GameConfig;
   corona: CoronaConfig;
 }
 export type SetupConfig = GameConfig | CoronaConfig;
@@ -41,11 +43,13 @@ export const DEFAULT_CONFIGS: VariantConfigs = {
   standard: DEFAULT_CONFIG,
   trail: TRAIL_CONFIG,
   promotion: PROMOTION_CONFIG,
+  island: ISLAND_CONFIG,
   corona: CORONA_DEFAULTS,
 };
 
 export function variantOfGameConfig(c: GameConfig): MovementVariant {
-  return c.promotionMode ? "promotion" : c.trailMode ? "trail" : "standard";
+  if (c.promotionMode) return c.islandMode ? "island" : "promotion";
+  return c.trailMode ? "trail" : "standard";
 }
 
 /**
@@ -61,7 +65,7 @@ export function normalizeSetup<V extends VariantId>(variant: V, raw: unknown): V
   // Fair Start shipped after some saves: Trail presets carry it.
   if (config.trailMode && !("fairStart" in saved)) config.fairStart = true;
   // Promotion fields missing from an older save take the preset's values.
-  if (config.promotionMode) config = { ...PROMOTION_CONFIG, ...saved };
+  if (config.promotionMode) config = { ...(saved.islandMode ? ISLAND_CONFIG : PROMOTION_CONFIG), ...saved };
   if (variantOfGameConfig(config) !== variant) return null;
   try {
     new Game(config);

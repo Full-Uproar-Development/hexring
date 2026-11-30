@@ -76,7 +76,12 @@ export class Board {
       // east (seat 0) and west (seat 1). This is the sim's placement
       // (hexring_promotion_v1.py _place_tokens); at radius 5, n=6 it
       // reproduces the rulesheet's six-token arcs exactly.
-      const [s0, s1] = promotionStartPositions(config.boardRadius, n);
+      // Island + Slide (D2) starts one ring in from the edge.
+      const [s0, s1] = promotionStartPositions(
+        config.boardRadius,
+        n,
+        config.islandMode ? config.boardRadius - 1 : config.boardRadius
+      );
       p0.push(...s0);
       p1.push(...s1);
     } else if (config.startLayout === "spread") {
@@ -133,9 +138,10 @@ export class Board {
 /** Promotion start arcs (see Board): outer-ring hexes nearest east / west. */
 export function promotionStartPositions(
   radius: number,
-  count: number
+  count: number,
+  ringRadius: number = radius
 ): [Hex[], Hex[]] {
-  const outer = hexRing(radius);
+  const outer = hexRing(ringRadius);
   const ang = (h: Hex): number =>
     Math.atan2(1.5 * h.r, Math.sqrt(3) * h.q + (Math.sqrt(3) / 2) * h.r);
   const angDist = (a: number, center: number): number => {

@@ -142,6 +142,17 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
   } | null>(null);
   const killTarget = config.killTarget;
   const piecesPerPlayer = config.piecesPerPlayer;
+  // Island + Slide: island-ring promotion (vs plain-D2 growth) and slides
+  const islandPromo = !!config.promotionMode && !!config.islandMode && config.islandRing !== false;
+  const slidesOn = !!config.islandMode && config.slideEnabled !== false;
+  // Enemies the selected piece's slide stops at (slides don't capture)
+  const [slideBlocks, setSlideBlocks] = useState<{ q: number; r: number }[]>([]);
+  // "Promoted to Soldier" labels over pieces that just promoted
+  const [promoFlash, setPromoFlash] = useState<{ pieceId: number; text: string }[]>([]);
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (flashTimer.current) clearTimeout(flashTimer.current);
+  }, []);
 
   const redCount = Object.values(state.pieces).filter(
     (p) => p.player === 0
@@ -160,6 +171,7 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
     const soldiers = pcs.filter((p) => (p.promotionRank ?? 0) === 1).length;
     const champions = pcs.filter((p) => (p.promotionRank ?? 0) === 2).length;
     const power = pcs.reduce((s, p) => s + (p.promotionPower ?? 0), 0);
+    if (islandPromo) return `${pcs.length - soldiers - champions} Pawn · ${soldiers} Sld · ${champions} Chp`;
     return `${soldiers} Sld · ${champions} Chp · ${power} pow`;
   };
   const promoRound = Math.max(1, Math.ceil(state.turnCount / 2));
@@ -191,12 +203,21 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
       if (game.board.config.promotionMode) {
         const grew = [0, 0];
         const promoted: string[] = [];
+        const flashes: { pieceId: number; text: string }[] = [];
         for (const p of Object.values(game.state.pieces)) {
           const b = before.get(p.id);
           if (!b) continue;
           if ((p.promotionPower ?? 0) > b.power) grew[p.player]++;
           const rank = p.promotionRank ?? 0;
-          if (rank > b.rank) promoted.push(`${seatName(p.player)} ${RANK_NAMES[b.rank]} → ${RANK_NAMES[rank]}`);
+          if (rank > b.rank) {
+            promoted.push(`${seatName(p.player)} ${RANK_NAMES[b.rank]} → ${RANK_NAMES[rank]}`);
+            flashes.push({ pieceId: p.id, text: `Promoted to ${RANK_NAMES[rank]}` });
+          }
+        }
+        if (flashes.length) {
+          setPromoFlash(flashes);
+          if (flashTimer.current) clearTimeout(flashTimer.current);
+          flashTimer.current = setTimeout(() => setPromoFlash([]), 2400);
         }
         if (grew[0] + grew[1] > 0) {
           const gain = game.board.config.promotionGrowthPerRound ?? 1;
@@ -266,6 +287,10 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
         else if (game.board.isKillbox(pq, pr))
           desc = `${name} CHARGES and shoves the enemy INTO THE PIT!`;
         else desc = `${name} CHARGES and shoves the enemy to (${pq},${pr})`;
+      } else if (move.type === "SLIDE") {
+        desc = move.targetId !== undefined
+          ? `${name} SLIDES onto the enemy and CAPTURES it (slide-kill)!`
+          : `${name} slides to (${move.destQ},${move.destR})`;
       } else if (move.type === "PASS") {
         desc = `${name} has no moves and passes`;
       } else if (move.type === "DEPLOY") {
@@ -274,6 +299,30 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
 
       setSelectedPieceId(null);
       setValidMoves([]);
+      setSlideBlocks([]);
+
+      // Island: animate a slide hex by hex along its straight line
+      if (move.type === "SLIDE") {
+        const piece = currentState.pieces[move.pieceId];
+        const n = piece ? Math.max(Math.abs(move.destQ - piece.q), Math.abs(move.destR - piece.r), Math.abs(move.destQ + move.destR - piece.q - piece.r)) : 0;
+        if (piece && n > 1) {
+          animating.current = true;
+          const dq = (move.destQ - piece.q) / n;
+          const dr = (move.destR - piece.r) / n;
+          let step = 1;
+          const stepThrough = () => {
+            if (step <= n) {
+              setAnimOverride({ pieceId: piece.id, q: piece.q + dq * step, r: piece.r + dr * step });
+              step++;
+              setTimeout(stepThrough, 90);
+            } else {
+              finishMove(move, desc, game);
+            }
+          };
+          setTimeout(stepThrough, 30);
+          return;
+        }
+      }
 
       // Animate chain jumps through intermediate hops
       if (move.type === "CHAIN_JUMP" && move.chainHops && move.chainHops.length > 1) {
@@ -451,6 +500,14 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
         return;
       }
 
+      // Island: clicking an enemy that a slide only stops in front of
+      if (slideBlocks.some((b) => b.q === q && b.r === r)) {
+        setMessage(
+          "Slides don't capture: the slide stops on the hex before this enemy. To take it, land on it by walking, push it, or charge it."
+        );
+        return;
+      }
+
       // Check if clicking own piece (exit deploy mode)
       const clickedPiece = Object.values(state.pieces).find(
         (p) => p.q === q && p.r === r && p.player === state.currentPlayer
@@ -460,6 +517,16 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
         setSelectedPieceId(clickedPiece.id);
         const moves = game.genMoves(game.state, clickedPiece);
         setValidMoves(moves);
+        // Island: enemies this piece's slides stop at, unless another move
+        // already targets them (then the click takes that move instead)
+        setSlideBlocks(
+          slidesOn && !config.slideKill
+            ? game
+                .slideLines(game.state, clickedPiece)
+                .flatMap((l) => (l.blocker ? [{ q: l.blocker.q, r: l.blocker.r }] : []))
+                .filter((b) => !moves.some((m) => m.destQ === b.q && m.destR === b.r))
+            : []
+        );
         const captures = moves.filter(
           (m) =>
             (m.type === "JUMP" && m.isCapture) ||
@@ -472,7 +539,16 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
           (m) => m.type === "PUSH" || m.type === "CHARGE"
         ).length;
         let msg = `Selected piece. ${moves.length} moves.`;
-        if (config.promotionMode) {
+        if (islandPromo) {
+          const rank = clickedPiece.promotionRank ?? 0;
+          const slide = slidesOn ? " or slide (cyan) in a straight line — slides don't capture" : "";
+          msg =
+            rank === 0
+              ? `Pawn — moves 1. Step onto the gold ISLAND ring to become a Soldier. ${moves.length} moves.`
+              : rank === 1
+                ? `Soldier — walks up to 2${slide}. Capture on the enemy half, or from the island, to become a Champion. ${moves.length} moves.`
+                : `Champion — walks up to 3${slide}. ${moves.length} moves.`;
+        } else if (config.promotionMode) {
           const pr = promoProgress(clickedPiece, config);
           const gain = config.promotionGrowthPerRound ?? 1;
           const growth =
@@ -508,9 +584,10 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
       setDeployMode(false);
       setSelectedPieceId(null);
       setValidMoves([]);
+      setSlideBlocks([]);
       setMessage(`${playerName(state.currentPlayer)}: select a piece.`);
     },
-    [state, validMoves, isAI, executeMove, playerName, config]
+    [state, validMoves, isAI, executeMove, playerName, config, slideBlocks, slidesOn, islandPromo]
   );
 
   // --- Deploy mode ---
@@ -567,6 +644,7 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
 
     setSelectedPieceId(null);
     setValidMoves([]);
+    setSlideBlocks([]);
     setMessage(
       `Move undone. ${playerName(game.state.currentPlayer)}'s turn.`
     );
@@ -665,9 +743,9 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
                 : "You are Red — click a piece, then click where to move"}
       </p>
 
-      <div className="flex gap-5 items-start flex-wrap justify-center">
-        {/* Board */}
-        <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-4">
+      <div className="flex gap-5 items-start flex-wrap justify-center w-full">
+        {/* Board: sized to its column (the SVG has no width of its own) */}
+        <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-3 sm:p-4 w-full max-w-[620px] flex justify-center">
           <HexBoard
             pieces={state.pieces}
             validMoves={pendingPush
@@ -689,6 +767,8 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
             animOverride={animOverride}
             deadCells={state.deadCells ?? []}
             eliminated={playerCount > 2 ? state.eliminated : undefined}
+            slideBlocks={slideBlocks}
+            flash={promoFlash}
           />
         </div>
 
@@ -925,7 +1005,37 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
               Round {promoRound} · {promoQuiet} quiet round{promoQuiet === 1 ? "" : "s"} (draw at {config.promotionStalemateRounds ?? 50})
             </div>
           )}
-          {config.promotionMode && (
+          {islandPromo && (
+            <div className="bg-[#16213e] border-2 border-[#8a6d1c] rounded-xl p-3 text-xs leading-relaxed text-gray-300">
+              <div className="text-sm font-bold text-[#ffd75e] mb-1">
+                How Island + Slide works
+              </div>
+              <ul className="flex flex-col gap-1 list-disc pl-4">
+                <li>
+                  <span className="text-[#ffd75e] font-bold">Island ring</span> (gold, around the Pit): a Pawn that ends
+                  its move there becomes a <b>Soldier</b> at once.
+                </li>
+                <li>
+                  A Soldier that captures on the enemy half (
+                  <span className="text-red-400">Red&apos;s enemy half: left</span>,{" "}
+                  <span className="text-blue-400">Blue&apos;s: right</span>), or from the island ring, becomes a{" "}
+                  <b>Champion</b>.
+                </li>
+                {slidesOn && (
+                  <li>
+                    Soldiers and Champions may <span className="text-[#38e1ff] font-bold">slide</span> in a straight
+                    line until something blocks them.{" "}
+                    {config.slideKill ? (
+                      <span className="text-amber-400">Slide-kill is ON: a slide that reaches an enemy captures it.</span>
+                    ) : (
+                      <>Slides never capture: capture by walking onto an enemy, pushing, or charging.</>
+                    )}
+                  </li>
+                )}
+              </ul>
+            </div>
+          )}
+          {config.promotionMode && !islandPromo && (
             <div className="bg-[#16213e] border-2 border-violet-800 rounded-xl p-3 text-xs leading-relaxed text-gray-300">
               <div className="text-sm font-bold text-violet-300 mb-1">
                 How promotion works
@@ -1021,6 +1131,13 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
                 Red home{" "}
                 <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#1d2c5c] border border-[#3a5aa0] mr-1 align-middle" />{" "}
                 Blue home
+                {islandPromo && (
+                  <>
+                    {" "}
+                    <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#5a4712] border border-[#f2c744] mr-1 align-middle" />{" "}
+                    Island (promote)
+                  </>
+                )}
               </>
             )}
             {config.deployEnabled && (
@@ -1040,6 +1157,13 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
             Capture{" "}
             <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#f0f] mr-1 align-middle" />{" "}
             Chain
+            {slidesOn && (
+              <>
+                {" "}
+                <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#38e1ff] mr-1 align-middle" />{" "}
+                Slide
+              </>
+            )}
             {config.deployEnabled && (
               <>
                 {" "}
@@ -1048,7 +1172,9 @@ export default function GamePage({ config, defaultConfig, onConfigChange }: Game
               </>
             )}
             <br />
-            {config.promotionMode
+            {islandPromo
+              ? `Island + Slide: everyone starts as a Pawn, one ring in from the edge; the centre is the Pit (no piece may enter it). Pawns move 1 and push. End a move on the gold island ring and the Pawn becomes a Soldier at once (walks up to 2). A Soldier that captures on the enemy half, or from the island ring, becomes a Champion (walks up to 3). Soldiers and Champions can also charge (straight move + shove) and capture by landing on an enemy${slidesOn ? `, and may slide in a straight line until the next hex is the edge, the Pit or a piece${config.slideKill ? " — slide-kill is on, so a slide that reaches an enemy captures it" : " — a slide is movement only and never captures"}` : ""}. Push or charge an enemy into the Pit or off the board to destroy it. Destroy all enemy tokens to win; ${config.promotionStalemateRounds ?? 50} rounds with no capture is a draw.`
+              : config.promotionMode
               ? `Promotion: everyone starts as a Pawn on the ring (the centre is the Pit — no piece may enter it). End a round on your own half (Red: right, Blue: left; the centre line counts for neither side) to gain ${config.promotionGrowthPerRound ?? 1} power — ${config.promotionSoldierAt ?? 4} power = Soldier (S, moves up to 2), ${config.promotionChampionAt ?? 8} = Champion (C, moves up to 3). Pawns move 1 and push only; Soldiers and Champions can also charge (straight move + shove) and capture by landing on an enemy. Push or charge an enemy into the Pit or off the board to destroy it. Destroy all enemy tokens to win; ${config.promotionStalemateRounds ?? 50} rounds with no capture is a draw. Clicking a highlighted hex takes the strongest action there (capture, then charge, then push, then move).`
               : config.winCondition === "first_to_kills"
               ? `First to ${killTarget} kills wins!`
