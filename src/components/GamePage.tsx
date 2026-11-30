@@ -11,6 +11,7 @@ import { aiChooseMove } from "@/lib/engine/ai";
 import type { AIDifficulty } from "@/lib/engine/ai";
 import type { Move, GameState, GameConfig, Winner, PlayerId } from "@/lib/engine";
 import { SEAT_COLORS } from "./seatColors";
+import { RANK_NAMES, promoProgress, nextPromotion } from "./promotionInfo";
 
 type PlayerMode = "human" | "ai";
 
@@ -74,14 +75,15 @@ function saveSettings(config: GameConfig, seatModes: PlayerMode[], difficulty: A
   } catch { /* ignore */ }
 }
 
-export default function GamePage() {
-  const [config, setConfig] = useState<GameConfig>(() => {
-    if (typeof window !== "undefined") {
-      const saved = loadSettings();
-      if (saved) return saved.config;
-    }
-    return DEFAULT_CONFIG;
-  });
+interface GamePageProps {
+  /** The setup to play; the app shell remounts this page when it changes. */
+  config: GameConfig;
+  /** This variant's default setup (Settings → Defaults). */
+  defaultConfig: GameConfig;
+  onConfigChange: (config: GameConfig) => void;
+}
+
+export default function GamePage({ config, defaultConfig, onConfigChange }: GamePageProps) {
   const gameRef = useRef(new Game(config));
   const [state, setState] = useState<GameState>(() => gameRef.current.state);
   const [selectedPieceId, setSelectedPieceId] = useState<number | null>(null);
@@ -166,6 +168,14 @@ export default function GamePage() {
   // --- Finalize a move (apply game state, update messages) ---
   const finishMove = useCallback(
     (move: Move, desc: string, game: Game) => {
+      // Promotion: remember ranks and power so the round-end growth and
+      // any promotions it causes can be announced.
+      const before = new Map(
+        Object.values(game.state.pieces).map((p) => [
+          p.id,
+          { rank: p.promotionRank ?? 0, power: p.promotionPower ?? 0 },
+        ])
+      );
       const result = game.executeTurn(move);
       setSelectedPieceId(null);
       setValidMoves([]);
@@ -173,10 +183,27 @@ export default function GamePage() {
       animating.current = false;
 
       // Free-for-all: name any seats knocked out by this move
-      const out =
+      let out =
         game.playerCount > 2 && result.eliminated?.length
           ? ` — ${result.eliminated.map(seatName).join(" & ")} out of moves, eliminated`
           : "";
+
+      if (game.board.config.promotionMode) {
+        const grew = [0, 0];
+        const promoted: string[] = [];
+        for (const p of Object.values(game.state.pieces)) {
+          const b = before.get(p.id);
+          if (!b) continue;
+          if ((p.promotionPower ?? 0) > b.power) grew[p.player]++;
+          const rank = p.promotionRank ?? 0;
+          if (rank > b.rank) promoted.push(`${seatName(p.player)} ${RANK_NAMES[b.rank]} → ${RANK_NAMES[rank]}`);
+        }
+        if (grew[0] + grew[1] > 0) {
+          const gain = game.board.config.promotionGrowthPerRound ?? 1;
+          out += ` — Round ends: +${gain} power to ${grew[0]} Red and ${grew[1]} Blue token${grew[0] + grew[1] === 1 ? "" : "s"} on home`;
+        }
+        if (promoted.length) out += ` — PROMOTED: ${promoted.join(", ")}!`;
+      }
 
       if (result.winner !== null) {
         const winMsg =
@@ -445,6 +472,17 @@ export default function GamePage() {
           (m) => m.type === "PUSH" || m.type === "CHARGE"
         ).length;
         let msg = `Selected piece. ${moves.length} moves.`;
+        if (config.promotionMode) {
+          const pr = promoProgress(clickedPiece, config);
+          const gain = config.promotionGrowthPerRound ?? 1;
+          const growth =
+            pr.rank === 2
+              ? "fully promoted"
+              : pr.home
+                ? `on your half: +${gain} power at round end, ${RANK_NAMES[pr.rank + 1]} in ${pr.roundsToNext} round${pr.roundsToNext === 1 ? "" : "s"} if it stays`
+                : "off your half: NOT growing — move back to your shaded half to grow";
+          msg = `${RANK_NAMES[pr.rank]}, power ${pr.power}${pr.next !== null ? `/${pr.next}` : ""} — ${growth}. ${moves.length} moves.`;
+        }
         if (captures) msg += ` ${captures} capture(s)!`;
         if (pushes) msg += ` ${pushes} push(es).`;
         setMessage(msg);
@@ -550,28 +588,19 @@ export default function GamePage() {
   }, [playerName]);
 
   // --- Apply new config ---
+  // The app shell stores it and remounts this page with a fresh game.
   const handleConfigChange = useCallback(
     (newConfig: GameConfig) => {
-      let game: Game;
       try {
-        game = new Game(newConfig);
+        new Game(newConfig);
       } catch (e) {
         // e.g. Settings changes that a 3-4 player board can't support
         setMessage(`Can't use those settings: ${(e as Error).message}`);
         return;
       }
-      setConfig(newConfig);
-      gameRef.current = game;
-      setHistory([]);
-      setSelectedPieceId(null);
-      setValidMoves([]);
-      setDeployMode(false);
-      setPendingPush(null);
-      aiThinking.current = false;
-      setMessage(`Settings applied! ${playerName(game.state.currentPlayer)}'s turn.`);
-      setState({ ...game.state });
+      onConfigChange(newConfig);
     },
-    [playerName]
+    [onConfigChange]
   );
 
   // Reset game when a seat switches between Human and AI
@@ -623,11 +652,8 @@ export default function GamePage() {
         : `${playerCount}-player free-for-all — ${seatName(turnOrder[0])} goes first`;
 
   return (
-    <div className="min-h-screen bg-[#1a1a2e] text-gray-200 flex flex-col items-center p-4">
-      <h1 className="text-3xl font-bold tracking-[4px] text-[#e8dcc8] mb-1">
-        HEXRING
-      </h1>
-      <p className="text-sm text-gray-500 mb-3">
+    <div className="w-full flex flex-col items-center">
+      <p className="text-sm text-gray-400 mb-3">
         {playerCount > 2
           ? ffaSubtitle
           : redMode === "ai" && blueMode === "ai"
@@ -729,6 +755,12 @@ export default function GamePage() {
             </div>
           )}
 
+          {/* Trail quick options: players, board, piece types */}
+          {config.trailMode && (
+          <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-3 flex flex-col gap-2">
+          <div className="text-xs text-gray-500 uppercase tracking-wider">
+            Trail options
+          </div>
           {/* Trail piece types (full Trail board only: the special
               slots are defined on the radius-5 starts) */}
           {config.trailMode && config.boardRadius > 3 && playerCount === 2 && (
@@ -812,6 +844,8 @@ export default function GamePage() {
               </select>
             </label>
           )}
+          </div>
+          )}
 
           {/* Scoreboard */}
           {playerCount > 2 ? (
@@ -891,6 +925,35 @@ export default function GamePage() {
               Round {promoRound} · {promoQuiet} quiet round{promoQuiet === 1 ? "" : "s"} (draw at {config.promotionStalemateRounds ?? 50})
             </div>
           )}
+          {config.promotionMode && (
+            <div className="bg-[#16213e] border-2 border-violet-800 rounded-xl p-3 text-xs leading-relaxed text-gray-300">
+              <div className="text-sm font-bold text-violet-300 mb-1">
+                How promotion works
+              </div>
+              Promotion is automatic — there is no promote button. At the end
+              of every round, each token standing on its own shaded half
+              (<span className="text-red-400">Red: right</span>,{" "}
+              <span className="text-blue-400">Blue: left</span>) gains{" "}
+              {config.promotionGrowthPerRound ?? 1} power (the gold ring
+              fills). {config.promotionSoldierAt ?? 4} power → Soldier (S:
+              moves 2, can charge and capture by landing).{" "}
+              {config.promotionChampionAt ?? 8} → Champion (C: moves 3).
+              Tokens off their half don&apos;t grow (grey ring).
+              <div className="mt-1.5 flex flex-col gap-0.5">
+                {([0, 1] as const).map((seat) => {
+                  const np = nextPromotion(Object.values(state.pieces), seat, config);
+                  return (
+                    <div key={seat} className={SEAT_COLORS[seat].text}>
+                      {seatName(seat)}:{" "}
+                      {np
+                        ? `${np.count} token${np.count === 1 ? "" : "s"} → ${np.rank} in ${np.rounds} round${np.rounds === 1 ? "" : "s"}`
+                        : "nothing growing (no tokens below Champion on home half)"}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           </>
           )}
 
@@ -929,53 +992,18 @@ export default function GamePage() {
               Deploy Reinforcement ({state.reservePieces?.[state.currentPlayer] ?? 0} left)
             </button>
           )}
-          <a
-            href={`/play/${Math.random().toString(36).slice(2, 8)}`}
-            className="w-full py-2.5 text-base text-center cursor-pointer border-2 border-emerald-700 rounded-md bg-[#1a1a2e] text-emerald-400 hover:bg-emerald-900/30 hover:border-emerald-500 transition-all block"
-          >
-            Play Online
-          </a>
-          <button
-            onClick={() =>
-              handleConfigChange(config.trailMode ? DEFAULT_CONFIG : TRAIL_CONFIG)
-            }
-            className="w-full py-2.5 text-base cursor-pointer border-2 border-amber-700 rounded-md bg-[#1a1a2e] text-amber-400 hover:bg-amber-900/30 hover:border-amber-500 transition-all"
-          >
-            {config.trailMode
-              ? "Back to Standard HexRing"
-              : "Play Trail — asymmetric pits"}
-          </button>
-          <button
-            onClick={() =>
-              handleConfigChange(
-                config.promotionMode ? DEFAULT_CONFIG : PROMOTION_CONFIG
-              )
-            }
-            className="w-full py-2.5 text-base cursor-pointer border-2 border-violet-700 rounded-md bg-[#1a1a2e] text-violet-400 hover:bg-violet-900/30 hover:border-violet-500 transition-all"
-          >
-            {config.promotionMode
-              ? "Back to Standard HexRing"
-              : "Play Promotion — grow & strike"}
-          </button>
-          {config.trailMode && (
-            <button
-              onClick={() =>
-                handleConfigChange(
-                  config.trailMoveRange === 1 && config.boardRadius === 3
-                    ? TRAIL_CONFIG
-                    : MINI_CONFIG
-                )
-              }
-              className="w-full py-2 text-sm cursor-pointer border-2 border-teal-700 rounded-md bg-[#1a1a2e] text-teal-400 hover:bg-teal-900/30 hover:border-teal-500 transition-all"
+          {/* Online play uses the Standard rules only */}
+          {!config.trailMode && !config.promotionMode && (
+            <a
+              href={`/play/${Math.random().toString(36).slice(2, 8)}`}
+              className="w-full py-2.5 text-base text-center cursor-pointer border-2 border-emerald-700 rounded-md bg-[#1a1a2e] text-emerald-400 hover:bg-emerald-900/30 hover:border-emerald-500 transition-all block"
             >
-              {config.trailMoveRange === 1 && config.boardRadius === 3
-                ? "Back to Full Trail"
-                : "Play Trail Mini — 3v3, step 1"}
-            </button>
+              Play Online
+            </a>
           )}
 
           {/* Settings */}
-          <SettingsPanel config={config} onApply={handleConfigChange} />
+          <SettingsPanel config={config} defaults={defaultConfig} onApply={handleConfigChange} />
 
           {/* Legend */}
           <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-3 text-xs leading-relaxed text-gray-400">
@@ -986,6 +1014,15 @@ export default function GamePage() {
             Killbox (death){" "}
             <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#5c4d3a] mr-1 align-middle" />{" "}
             Fortress (no push)
+            {config.promotionMode && (
+              <>
+                {" "}
+                <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#3a2329] border border-[#6b3a40] mr-1 align-middle" />{" "}
+                Red home{" "}
+                <span className="inline-block w-2.5 h-2.5 rounded-sm bg-[#1d2c5c] border border-[#3a5aa0] mr-1 align-middle" />{" "}
+                Blue home
+              </>
+            )}
             {config.deployEnabled && (
               <>
                 {" "}

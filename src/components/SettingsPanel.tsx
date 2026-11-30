@@ -7,6 +7,8 @@ import BoardEditor from "./BoardEditor";
 
 interface SettingsPanelProps {
   config: GameConfig;
+  /** The variant's default setup, for the Defaults button. */
+  defaults?: GameConfig;
   onApply: (config: GameConfig) => void;
 }
 
@@ -89,7 +91,7 @@ function SelectInput({
   );
 }
 
-export default function SettingsPanel({ config, onApply }: SettingsPanelProps) {
+export default function SettingsPanel({ config, defaults = DEFAULT_CONFIG, onApply }: SettingsPanelProps) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<GameConfig>({ ...config });
   const [useCustomBoard, setUseCustomBoard] = useState(!!config.customTiles);
@@ -466,9 +468,9 @@ export default function SettingsPanel({ config, onApply }: SettingsPanelProps) {
         </button>
         <button
           onClick={() => {
-            setDraft({ ...DEFAULT_CONFIG });
-            setUseCustomBoard(false);
-            setCustomTiles({});
+            setDraft({ ...defaults });
+            setUseCustomBoard(!!defaults.customTiles);
+            setCustomTiles(defaults.customTiles ?? {});
           }}
           className="py-2 px-3 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 transition-all"
         >
