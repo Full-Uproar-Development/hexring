@@ -1,5 +1,5 @@
-import GamePage from "@/components/GamePage";
+import HexRingApp from "@/components/HexRingApp";
 
 export default function Home() {
-  return <GamePage />;
+  return <HexRingApp />;
 }

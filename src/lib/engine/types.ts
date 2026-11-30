@@ -31,7 +31,8 @@ export type MoveType =
   | "DEPLOY"
   | "CHARGE" // Promotion: straight move + shove the enemy just past the stop hex
   | "LAND_CAPTURE" // Promotion: Soldier/Champion moves onto an enemy hex, removing it
-  | "PASS"; // Promotion: a seat with no legal move passes its turn
+  | "PASS" // Promotion: a seat with no legal move passes its turn
+  | "SLIDE"; // Island: Soldier/Champion slides straight until blocked (movement only, unless slideKill)
 
 export interface ChainHop {
   q: number;
@@ -207,6 +208,27 @@ export interface GameConfig {
   // Consecutive quiet rounds (no capture by either side) that end
   // the game in a draw. Default 50, as simmed.
   promotionStalemateRounds: number;
+
+  // Island + Slide (Buster's D2 variation, simmed 2026-11-30; not yet
+  // human-playtested). Requires promotionMode. Optional so every
+  // existing config, Promotion v1 included, plays exactly as before.
+  // - islandMode: the D2 rule set. Starts move one ring in from the
+  //   edge (the n hexes of ring R-1 nearest east / west).
+  // - islandRing (default on): a Pawn ending its move on the island
+  //   ring (the ring just outside the Pit) becomes a Soldier at once;
+  //   a Soldier that captures on the enemy half, or from the island
+  //   ring, becomes a Champion at once. No round-end growth. Off =
+  //   plain D2: Promotion v1's home-half growth decides ranks.
+  // - slideEnabled (default on): a Soldier/Champion may instead slide
+  //   in a straight line until the next hex is the edge, the Pit or a
+  //   piece. Movement only.
+  // - slideKill (default OFF, comparison only): a slide that stops at
+  //   an enemy lands on it and captures. Sims: 46.7% blowouts with it,
+  //   16.7% without — do not default it on.
+  islandMode?: boolean;
+  islandRing?: boolean;
+  slideEnabled?: boolean;
+  slideKill?: boolean;
 
   // Which named Trail board this config is, for UI selectors:
   // "trail" (fixed radius-5), "mini" (fixed radius-3), "gen-<radius>"

@@ -295,6 +295,8 @@ export class Game {
    */
   applyPromotionGrowth(state: GameState): void {
     const cfg = this.board.config;
+    // Island ring on: ranks come from the island and captures instead.
+    if (this.islandPromotion) return;
     const soldierAt = cfg.promotionSoldierAt ?? 4;
     const championAt = cfg.promotionChampionAt ?? 8;
     const gain = cfg.promotionGrowthPerRound ?? 1;
@@ -306,6 +308,56 @@ export class Game {
       if (power >= championAt) piece.promotionRank = 2;
       else if (power >= soldierAt) piece.promotionRank = 1;
     }
+  }
+
+  // --- Island + Slide (see GameConfig.islandMode) ---
+
+  /** Island ring on: Pawns promote on the island, Soldiers by capturing. */
+  get islandPromotion(): boolean {
+    const cfg = this.board.config;
+    return !!cfg.promotionMode && !!cfg.islandMode && cfg.islandRing !== false;
+  }
+
+  /** The island ring: the hexes just outside the Pit. */
+  isIslandHex(q: number, r: number): boolean {
+    const d = Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
+    return d === this.board.config.killboxRadius + 1 && this.board.onBoard(q, r);
+  }
+
+  /** Seat 0's home is q > 0 and seat 1's is q < 0; the enemy half is the other. */
+  static onEnemyHalf(player: PlayerId, q: number): boolean {
+    return player === 0 ? q < 0 : q > 0;
+  }
+
+  /**
+   * Slides a promoted piece could make, one per direction: it travels
+   * until the next hex is off the board, the Pit, or a piece, and stops
+   * before it. `blocker` is the enemy it stopped at, if any (with
+   * slideKill on, that slide lands on it instead).
+   */
+  slideLines(
+    state: GameState,
+    piece: Piece
+  ): { dest: [number, number]; path: [number, number][]; blocker?: Piece }[] {
+    const cfg = this.board.config;
+    if (!cfg.islandMode || cfg.slideEnabled === false || (piece.promotionRank ?? 0) < 1) return [];
+    const out: { dest: [number, number]; path: [number, number][]; blocker?: Piece }[] = [];
+    for (const [dq, dr] of DIRS) {
+      const path: [number, number][] = [];
+      let cq = piece.q;
+      let cr = piece.r;
+      for (;;) {
+        const nq = cq + dq;
+        const nr = cr + dr;
+        if (!this.promotionPlayable(state, nq, nr)) break;
+        cq = nq;
+        cr = nr;
+        path.push([cq, cr]);
+      }
+      const blocker = this.promotionEnemyAt(state, piece.player, cq + dq, cr + dr);
+      out.push({ dest: [cq, cr], path, blocker });
+    }
+    return out;
   }
 
   /** Promotion: a hex a token may stand on — on the board, not the Pit. */
@@ -454,6 +506,29 @@ export class Game {
               isCapture: offBoard || intoPit,
             });
           }
+        }
+      }
+    }
+
+    // Island: Soldier/Champion slide. Movement only — a slide that
+    // stops next to an enemy does not take it (unless slideKill, the
+    // comparison toggle). Hexes a walk already reaches stay plain moves.
+    if (cfg.islandMode) {
+      const walkable = new Set(moves.filter((m) => m.type === "MOVE").map((m) => hexKey(m.destQ, m.destR)));
+      for (const line of this.slideLines(state, piece)) {
+        const [dq, dr] = line.dest;
+        if (cfg.slideKill && line.blocker) {
+          moves.push({
+            type: "SLIDE",
+            pieceId: piece.id,
+            destQ: line.blocker.q,
+            destR: line.blocker.r,
+            targetId: line.blocker.id,
+            isCapture: true,
+          });
+        }
+        if (line.path.length > 0 && !walkable.has(hexKey(dq, dr))) {
+          moves.push({ type: "SLIDE", pieceId: piece.id, destQ: dq, destR: dr });
         }
       }
     }
@@ -874,7 +949,45 @@ export class Game {
     const piece = state.pieces[move.pieceId];
     if (!piece) return;
 
-    if (move.type === "MOVE") {
+    // Island: promotion happens the moment a move ends, so note the
+    // mover's rank, start hex and the enemy count first.
+    const island = this.islandPromotion
+      ? {
+          rank: piece.promotionRank ?? 0,
+          fromQ: piece.q,
+          fromR: piece.r,
+          enemies: this.pieceCount(state, (1 - piece.player) as 0 | 1),
+        }
+      : null;
+
+    this.applyMoveInner(state, move, piece);
+
+    if (island && state.pieces[piece.id]) {
+      const captured = this.pieceCount(state, (1 - piece.player) as 0 | 1) < island.enemies;
+      if (island.rank === 0 && this.isIslandHex(piece.q, piece.r)) {
+        // Pawn → Soldier: ended its move on the island ring.
+        piece.promotionRank = 1;
+      } else if (
+        island.rank === 1 &&
+        captured &&
+        (Game.onEnemyHalf(piece.player, island.fromQ) ||
+          Game.onEnemyHalf(piece.player, piece.q) ||
+          this.isIslandHex(island.fromQ, island.fromR))
+      ) {
+        // Soldier → Champion: a capture made on the enemy half (the
+        // capturing piece started or ended there) or from the island ring.
+        piece.promotionRank = 2;
+      }
+    }
+  }
+
+  private applyMoveInner(state: GameState, move: Move, piece: Piece): void {
+    if (move.type === "SLIDE") {
+      // Island: straight slide. Only slideKill slides carry a target.
+      if (move.targetId !== undefined) delete state.pieces[move.targetId];
+      piece.q = move.destQ;
+      piece.r = move.destR;
+    } else if (move.type === "MOVE") {
       // Trail: the hex the piece leaves dies permanently
       if (this.board.config.trailMode) {
         const key = hexKey(piece.q, piece.r);

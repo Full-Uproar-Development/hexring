@@ -12,6 +12,7 @@ import {
 import type { Piece, Move, GameConfig, PlayerId } from "@/lib/engine";
 import { DEFAULT_CONFIG } from "@/lib/engine";
 import { SEAT_COLORS, ELIMINATED_PIECE } from "./seatColors";
+import { promoProgress, RANK_LETTERS } from "./promotionInfo";
 
 function hexPoints(cx: number, cy: number, size: number): string {
   const pts: string[] = [];
@@ -34,7 +35,15 @@ interface HexBoardProps {
   deadCells?: string[]; // Trail mode: hexes ("q,r") that died during the game
   // Trail free-for-all: seats knocked out; their pieces are drawn as neutral obstacles
   eliminated?: PlayerId[];
+  // Island: enemies a selected piece's slide would stop at (slides don't capture)
+  slideBlocks?: { q: number; r: number }[];
+  // Island: short labels over pieces that just promoted
+  flash?: { pieceId: number; text: string }[];
 }
+
+const SLIDE_COLOR = "#38e1ff";
+const ISLAND_FILL = "#5a4712";
+const ISLAND_STROKE = "#f2c744";
 
 export default function HexBoard({
   pieces,
@@ -45,7 +54,15 @@ export default function HexBoard({
   animOverride = null,
   deadCells = [],
   eliminated = [],
+  slideBlocks = [],
+  flash = [],
 }: HexBoardProps) {
+  // Island + Slide: the island ring (just outside the Pit) promotes Pawns,
+  // and ranks come from it rather than from home-half growth.
+  const islandOn = !!config.promotionMode && !!config.islandMode && config.islandRing !== false;
+  const islandDist = config.killboxRadius + 1;
+  const isIsland = (q: number, r: number) =>
+    islandOn && Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) === islandDist;
   // Compute effective radius for viewport sizing
   const effectiveRadius = useMemo(() => {
     if (config.customTiles) {
@@ -122,6 +139,14 @@ export default function HexBoard({
         else if (fortressCells.has(ck)) { fill = "#5c4d3a"; stroke = "#8B7355"; }
         else if (redDeploy.has(ck)) { fill = "#2e1a1a"; stroke = "#6b2d2d"; }
         else if (blueDeploy.has(ck)) { fill = "#1a1a2e"; stroke = "#2d2d6b"; }
+        // Island + Slide: the island ring, in gold, reads before anything else
+        else if (config.promotionMode && config.islandMode && config.islandRing !== false &&
+          Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) === config.killboxRadius + 1) {
+          fill = ISLAND_FILL; stroke = ISLAND_STROKE;
+        }
+        // Promotion: shade each seat's home half, where its tokens grow
+        else if (config.promotionMode && q > 0) { fill = "#3a2329"; stroke = "#6b3a40"; }
+        else if (config.promotionMode && q < 0) { fill = "#1d2c5c"; stroke = "#3a5aa0"; }
         cellList.push({ q, r, fill, stroke });
       }
 
@@ -156,10 +181,26 @@ export default function HexBoard({
             points={hexPoints(cx, cy, HEX_SIZE - 1)}
             fill={fill}
             stroke={stroke}
-            strokeWidth="1.2"
+            strokeWidth={isIsland(q, r) ? "2" : "1.2"}
           />
         );
       })}
+
+      {/* Island ring label, on its top hexes */}
+      {islandOn && (() => {
+        const [lx, ly] = hexToPixel(1, -islandDist, HEX_SIZE);
+        const [px, py] = hexToPixel(0, 0, HEX_SIZE);
+        return (
+          <g pointerEvents="none">
+            <text x={lx} y={ly + 1} textAnchor="middle" dominantBaseline="central" fontSize="8.5" fontWeight="bold" letterSpacing="1" fill="#ffe08a">
+              ISLAND
+            </text>
+            <text x={px} y={py + 1} textAnchor="middle" dominantBaseline="central" fontSize="8" fontWeight="bold" letterSpacing="1" fill="#6b6b80">
+              PIT
+            </text>
+          </g>
+        );
+      })()}
 
       {/* Dead hexes (Trail) — scorched and crossed out */}
       {deadCells.map((key) => {
@@ -260,6 +301,8 @@ export default function HexBoard({
           color = "#f90";
         } else if (m.type === "LAND_CAPTURE") {
           color = "#f44";
+        } else if (m.type === "SLIDE") {
+          color = m.isCapture ? "#f44" : SLIDE_COLOR;
         } else {
           color = "#4f4";
         }
@@ -277,6 +320,7 @@ export default function HexBoard({
           CHARGE: m.isCapture ? "charge kill!" : "charge",
           LAND_CAPTURE: "capture!",
           PASS: "pass",
+          SLIDE: m.isCapture ? "slide kill!" : "slide",
         };
 
         return (
@@ -300,6 +344,15 @@ export default function HexBoard({
             >
               {labels[m.type] || m.type}
             </text>
+
+            {/* Slide path: a straight dashed line from the piece */}
+            {m.type === "SLIDE" && pieces[m.pieceId] && (() => {
+              const piece = pieces[m.pieceId];
+              const [fx, fy] = hexToPixel(piece.q, piece.r, HEX_SIZE);
+              return (
+                <line x1={fx} y1={fy} x2={cx} y2={cy} stroke={color} strokeWidth="2" strokeDasharray="5,4" opacity="0.55" />
+              );
+            })()}
 
             {/* Chain jump path */}
             {m.type === "CHAIN_JUMP" &&
@@ -332,6 +385,19 @@ export default function HexBoard({
                 }
                 return lines;
               })()}
+          </g>
+        );
+      })}
+
+      {/* Enemies a slide stops at: slides don't capture */}
+      {slideBlocks.map(({ q, r }) => {
+        const [cx, cy] = hexToPixel(q, r, HEX_SIZE);
+        return (
+          <g key={`block-${q},${r}`} pointerEvents="none">
+            <circle cx={cx} cy={cy} r={HEX_SIZE - 6} fill="none" stroke={SLIDE_COLOR} strokeWidth="1.5" strokeDasharray="3,3" opacity="0.8" />
+            <text x={cx} y={cy + 19} textAnchor="middle" fontSize="7" fontWeight="bold" fill={SLIDE_COLOR}>
+              no slide capture
+            </text>
           </g>
         );
       })}
@@ -391,35 +457,93 @@ export default function HexBoard({
                 {p.kind === "scout" ? "S" : "H"}
               </text>
             )}
-            {/* Promotion mode: rank letter + power (S = Soldier, C = Champion;
-                Pawns show just their power as dots). */}
-            {config.promotionMode && (p.promotionRank ?? 0) > 0 && (
-              <text
-                x={0}
-                y={1}
-                textAnchor="middle"
-                dominantBaseline="central"
-                fontSize="11"
-                fontWeight="bold"
-                fill="#fff"
-                stroke="rgba(0,0,0,0.6)"
-                strokeWidth="0.4"
-              >
-                {p.promotionRank === 1 ? "S" : "C"}
-              </text>
-            )}
-            {config.promotionMode && (p.promotionPower ?? 0) > 0 && (
-              <text
-                x={0}
-                y={8}
-                textAnchor="middle"
-                fontSize="7"
-                fontWeight="bold"
-                fill="#ffe9a8"
-              >
-                {p.promotionPower}
-              </text>
-            )}
+            {/* Promotion mode: rank letter (P/S/C), a ring filling toward
+                the next rank (gold while on its home half and growing,
+                grey while away), and power/next underneath. */}
+            {/* Island + Slide: rank letter, with a silver ring for a
+                Soldier and a double gold ring for a Champion. */}
+            {islandOn && (() => {
+              const rank = p.promotionRank ?? 0;
+              return (
+                <>
+                  {rank >= 1 && <circle r={13.5} fill="none" stroke={rank === 2 ? "#ffd75e" : "#d5dceb"} strokeWidth="2.5" />}
+                  {rank === 2 && <circle r={17} fill="none" stroke="#ffd75e" strokeWidth="1.2" opacity="0.8" />}
+                  <text
+                    x={0}
+                    y={1}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={rank === 0 ? "8" : "11"}
+                    fontWeight="bold"
+                    fill="#fff"
+                    stroke="rgba(0,0,0,0.6)"
+                    strokeWidth="0.4"
+                    opacity={rank === 0 ? 0.75 : 1}
+                  >
+                    {RANK_LETTERS[rank]}
+                  </text>
+                </>
+              );
+            })()}
+            {flash.some((f) => f.pieceId === p.id) && (() => {
+              const text = flash.find((f) => f.pieceId === p.id)!.text;
+              const w = text.length * 5.2 + 12;
+              return (
+                <g transform="translate(0,-27)" pointerEvents="none">
+                  <rect x={-w / 2} y={-8} width={w} height={16} rx={8} fill="#1a1a2e" stroke="#ffd75e" strokeWidth="1.2" />
+                  <text x={0} y={0.5} textAnchor="middle" dominantBaseline="central" fontSize="9" fontWeight="bold" fill="#ffe08a">
+                    {text}
+                  </text>
+                  <animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.1;0.8;1" dur="2.4s" fill="freeze" />
+                </g>
+              );
+            })()}
+            {config.promotionMode && !islandOn && (() => {
+              const pr = promoProgress(p, config);
+              const ringR = 13.5;
+              const circ = 2 * Math.PI * ringR;
+              const ringColor = pr.rank === 2 ? "#ffd75e" : pr.home ? "#ffd75e" : "#7a7f8c";
+              return (
+                <>
+                  <circle r={ringR} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="2.5" />
+                  {pr.fraction > 0 && (
+                    <circle
+                      r={ringR}
+                      fill="none"
+                      stroke={ringColor}
+                      strokeWidth="2.5"
+                      strokeDasharray={`${pr.fraction * circ} ${circ}`}
+                      transform="rotate(-90)"
+                      strokeLinecap="round"
+                    />
+                  )}
+                  <text
+                    x={0}
+                    y={1}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={pr.rank === 0 ? "8" : "11"}
+                    fontWeight="bold"
+                    fill="#fff"
+                    stroke="rgba(0,0,0,0.6)"
+                    strokeWidth="0.4"
+                    opacity={pr.rank === 0 ? 0.75 : 1}
+                  >
+                    {RANK_LETTERS[pr.rank]}
+                  </text>
+                  <text
+                    x={0}
+                    y={ringR + 7}
+                    textAnchor="middle"
+                    fontSize="7"
+                    fontWeight="bold"
+                    fill={pr.home || pr.rank === 2 ? "#ffe9a8" : "#9aa0ad"}
+                  >
+                    {pr.next === null ? `${pr.power}` : `${pr.power}/${pr.next}`}
+                  </text>
+                </>
+              );
+            })()}
           </g>
         );
       })}
