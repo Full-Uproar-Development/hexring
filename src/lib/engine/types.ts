@@ -21,6 +21,9 @@ export interface Piece {
   // the home-grown chips under the token (promotion is permanent).
   promotionRank?: 0 | 1 | 2;
   promotionPower?: number;
+  // Pit Trail: this piece's move number (Scout 1, Runner 2, Strider 3).
+  // Absent = the config's trailMoveRange.
+  steps?: number;
 }
 
 export type MoveType =
@@ -98,6 +101,10 @@ export interface GameState {
   // have moved), and whether a capture happened in the current round.
   promotionQuietRounds?: number;
   promotionRoundHadCapture?: boolean;
+  // Pit Trail draw clock (trailDrawPlies): plies in a row with no new
+  // trapped piece, and every piece that has been trapped so far.
+  trailQuietPlies?: number;
+  trailTrapped?: number[];
 }
 
 // What executeTurn reports back to the caller.
@@ -230,6 +237,41 @@ export interface GameConfig {
   slideEnabled?: boolean;
   slideKill?: boolean;
 
+  // D2, promotion by invasion (Buster, promotion_v2). Requires
+  // promotionMode; D2 configs also set islandMode (the D2 family flag).
+  // - closerStarts: start on ring R-1 instead of the outer ring.
+  //   Absent = islandMode (Island + Slide always started closer).
+  // - invasionRing: a Pawn that ends its move on the enemy's outer ring
+  //   (the edge ring on the enemy half) becomes a Soldier; a Soldier
+  //   that captures on the enemy half becomes a Champion. No growth.
+  //   islandRing wins if both are on.
+  closerStarts?: boolean;
+  invasionRing?: boolean;
+
+  // Pit Trail family (Buster, pit_trail design notes). Require trailMode.
+  // - trailExact: a move is a path of exactly N steps (turns allowed,
+  //   no hex visited twice) instead of up to N.
+  // - pieceSteps: start hex "q,r" -> that piece's N; others use
+  //   trailMoveRange.
+  // - safeCells: hexes ("q,r") that never become Pits.
+  // - trailSafeToSafeBan: founder's rule, a move may not both start and
+  //   end on Safe.
+  // - trailDrawPlies: draw after this many plies in a row in which no
+  //   piece became trapped (no legal move of its own). 0 = off.
+  trailExact?: boolean;
+  pieceSteps?: Record<string, number>;
+  safeCells?: string[];
+  trailSafeToSafeBan?: boolean;
+  trailDrawPlies?: number;
+  // The parameters a Pit Trail board was built from (pitTrailConfig), so
+  // the settings panel can read them back. The engine reads only the
+  // fields derived from them.
+  pitTrail?: PitTrailParams;
+
+  // The variant this config was built for, by its id in the app's
+  // variant list (src/lib/variants.ts). UI only: the engine ignores it.
+  variant?: string;
+
   // Which named Trail board this config is, for UI selectors:
   // "trail" (fixed radius-5), "mini" (fixed radius-3), "gen-<radius>"
   // (generated). Undefined for standard/custom games.
@@ -242,6 +284,32 @@ export interface GameConfig {
 
   // Custom board (overrides radius-based generation when set)
   customTiles?: Record<string, TileType>;
+}
+
+export type PitSize = 0 | 1 | 7 | 19;
+export type SafeLayout = "none" | "centre" | "six" | "ring1" | "ring2" | "ring3";
+
+export interface PitTrailParams {
+  /** Hexes per board side, 4-7 (radius side - 1). */
+  side: number;
+  /** Central Pit: 0, 1, 7 or 19 hexes. */
+  pit: PitSize;
+  /** Safe hexes: none, the centre, six on ring 2 (its corners), or a whole ring. */
+  safe: SafeLayout;
+  /** Pieces per side, 2-4. */
+  piecesPerSide: number;
+  /** uniform: every piece moves moveLen; asym: Scout 1, Runner 2, Strider 3. */
+  pieceSet: "uniform" | "asym";
+  /** Uniform pieces' move number, 1-4. */
+  moveLen: number;
+  /** Move up to the number instead of exactly it. */
+  upTo: boolean;
+  /** alternating: spread round the rim, colours alternating; split: one side's arc each. */
+  starts: "alternating" | "split";
+  /** Founder's rule: a move may not both start and end on Safe. */
+  safeToSafeBan: boolean;
+  /** Draw after this many plies with no new trapped piece; 0 = off. */
+  drawPlies: number;
 }
 
 export const DEFAULT_CONFIG: GameConfig = {

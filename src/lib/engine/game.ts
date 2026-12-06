@@ -29,16 +29,19 @@ export class Game {
     const pieces: Record<number, Piece> = {};
     let id = 0;
     const kinds = this.board.config.pieceKinds ?? {};
+    const steps = this.board.config.pieceSteps ?? {};
     const seats = this.board.startPositions.length;
     for (let player = 0; player < seats; player++) {
       for (const pos of this.board.startPositions[player]) {
         const kind = kinds[hexKey(pos.q, pos.r)];
+        const n = steps[hexKey(pos.q, pos.r)];
         pieces[id] = {
           id,
           player: player as PlayerId,
           q: pos.q,
           r: pos.r,
           ...(kind ? { kind } : {}),
+          ...(n ? { steps: n } : {}),
           // Promotion: every token starts as a Pawn with 0 power.
           ...(this.board.config.promotionMode
             ? { promotionRank: 0 as const, promotionPower: 0 }
@@ -61,6 +64,8 @@ export class Game {
       eliminated: [],
       promotionQuietRounds: 0,
       promotionRoundHadCapture: false,
+      trailQuietPlies: 0,
+      trailTrapped: [],
     };
     // Record initial position
     this.recordPosition(state);
@@ -295,8 +300,8 @@ export class Game {
    */
   applyPromotionGrowth(state: GameState): void {
     const cfg = this.board.config;
-    // Island ring on: ranks come from the island and captures instead.
-    if (this.islandPromotion) return;
+    // Island / invasion: ranks come from where moves end and captures.
+    if (this.promotionRule !== "growth") return;
     const soldierAt = cfg.promotionSoldierAt ?? 4;
     const championAt = cfg.promotionChampionAt ?? 8;
     const gain = cfg.promotionGrowthPerRound ?? 1;
@@ -314,8 +319,25 @@ export class Game {
 
   /** Island ring on: Pawns promote on the island, Soldiers by capturing. */
   get islandPromotion(): boolean {
+    return this.promotionRule === "island";
+  }
+
+  /**
+   * How tokens rank up. growth: Promotion v1 home-half power. island:
+   * Island + Slide. invasion: D2 (Pawn ends on the enemy outer ring).
+   */
+  get promotionRule(): "growth" | "island" | "invasion" | null {
     const cfg = this.board.config;
-    return !!cfg.promotionMode && !!cfg.islandMode && cfg.islandRing !== false;
+    if (!cfg.promotionMode) return null;
+    if (cfg.islandMode && cfg.islandRing !== false) return "island";
+    if (cfg.invasionRing) return "invasion";
+    return "growth";
+  }
+
+  /** D2: the enemy outer ring for this seat (edge ring, enemy half). */
+  isInvasionHex(player: PlayerId, q: number, r: number): boolean {
+    const d = Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r));
+    return d === this.board.config.boardRadius && Game.onEnemyHalf(player, q);
   }
 
   /** The island ring: the hexes just outside the Pit. */
@@ -553,10 +575,45 @@ export class Game {
     // hop over anything to a live empty hex.
     if (cfg.trailMode) {
       const kind = piece.kind ?? "soldier";
-      const range = kind === "scout" ? 3 : cfg.trailMoveRange;
+      // Pit Trail pieces carry their own number (Scout 1, Runner 2, Strider 3)
+      const range = piece.steps ?? (kind === "scout" ? 3 : cfg.trailMoveRange);
       const seen = new Set<string>([hexKey(piece.q, piece.r)]);
       let frontier: [number, number][] = [[piece.q, piece.r]];
-      for (let step = 0; step < range; step++) {
+      if (cfg.trailExact) {
+        // Pit Trail: exactly `range` steps, turning allowed, never the
+        // same hex twice (the start included), every hex on the way and
+        // the end live, empty and not a Pit.
+        const open = (q: number, r: number) =>
+          this.board.onBoard(q, r) &&
+          !this.board.isKillbox(q, r) &&
+          !this.isDead(state, q, r) &&
+          !this.occupied(state, q, r);
+        const path = new Set<string>([hexKey(piece.q, piece.r)]);
+        const ends = new Set<string>();
+        const walk = (q: number, r: number, left: number) => {
+          if (left === 0) {
+            ends.add(hexKey(q, r));
+            return;
+          }
+          for (const [dq, dr] of DIRS) {
+            const nq = q + dq;
+            const nr = r + dr;
+            const key = hexKey(nq, nr);
+            if (path.has(key) || !open(nq, nr)) continue;
+            path.add(key);
+            walk(nq, nr, left - 1);
+            path.delete(key);
+          }
+        };
+        walk(piece.q, piece.r, range);
+        for (const key of ends) {
+          const { q, r } = parseKey(key);
+          seen.add(key);
+          moves.push({ type: "MOVE", destQ: q, destR: r, pieceId: piece.id });
+        }
+        frontier = [];
+      }
+      for (let step = 0; step < (cfg.trailExact ? 0 : range); step++) {
         const next: [number, number][] = [];
         for (const [cq, cr] of frontier) {
           for (const [dq, dr] of DIRS) {
@@ -598,6 +655,10 @@ export class Game {
             pieceId: piece.id,
           });
         }
+      }
+      // Founder's rule: a move may not both start and end on Safe.
+      if (cfg.trailSafeToSafeBan && this.board.isSafe(piece.q, piece.r)) {
+        return moves.filter((m) => !this.board.isSafe(m.destQ, m.destR));
       }
       return moves;
     }
@@ -951,7 +1012,8 @@ export class Game {
 
     // Island: promotion happens the moment a move ends, so note the
     // mover's rank, start hex and the enemy count first.
-    const island = this.islandPromotion
+    const rule = this.promotionRule;
+    const island = rule === "island" || rule === "invasion"
       ? {
           rank: piece.promotionRank ?? 0,
           fromQ: piece.q,
@@ -964,18 +1026,24 @@ export class Game {
 
     if (island && state.pieces[piece.id]) {
       const captured = this.pieceCount(state, (1 - piece.player) as 0 | 1) < island.enemies;
-      if (island.rank === 0 && this.isIslandHex(piece.q, piece.r)) {
-        // Pawn → Soldier: ended its move on the island ring.
+      const reached =
+        rule === "island"
+          ? this.isIslandHex(piece.q, piece.r)
+          : this.isInvasionHex(piece.player, piece.q, piece.r);
+      if (island.rank === 0 && reached) {
+        // Pawn → Soldier: ended its move on the island ring (Island) or
+        // on the enemy outer ring (D2).
         piece.promotionRank = 1;
       } else if (
         island.rank === 1 &&
         captured &&
         (Game.onEnemyHalf(piece.player, island.fromQ) ||
           Game.onEnemyHalf(piece.player, piece.q) ||
-          this.isIslandHex(island.fromQ, island.fromR))
+          (rule === "island" && this.isIslandHex(island.fromQ, island.fromR)))
       ) {
         // Soldier → Champion: a capture made on the enemy half (the
-        // capturing piece started or ended there) or from the island ring.
+        // capturing piece started or ended there), or (Island) from the
+        // island ring.
         piece.promotionRank = 2;
       }
     }
@@ -988,8 +1056,9 @@ export class Game {
       piece.q = move.destQ;
       piece.r = move.destR;
     } else if (move.type === "MOVE") {
-      // Trail: the hex the piece leaves dies permanently
-      if (this.board.config.trailMode) {
+      // Trail: the hex the piece leaves dies permanently (Pit Trail:
+      // unless it is Safe)
+      if (this.board.config.trailMode && !this.board.isSafe(piece.q, piece.r)) {
         const key = hexKey(piece.q, piece.r);
         state.deadCells = state.deadCells ?? [];
         if (!state.deadCells.includes(key)) state.deadCells.push(key);
@@ -1170,7 +1239,25 @@ export class Game {
     // starts its turn with no legal move is eliminated, last one left wins
     if (this.board.config.winCondition === "no_move_loses") {
       this.state.currentPlayer = this.nextAlive(this.state, this.state.currentPlayer);
-      return this.settleTurnStart(this.state);
+      const settled = this.settleTurnStart(this.state);
+      if (settled.winner !== null) return settled;
+      // Pit Trail draw clock: plies in a row in which no piece became
+      // trapped for the first time. A piece that is boxed in by another
+      // piece, freed, and boxed in again does not restart it (otherwise
+      // two pieces chasing round a Safe ring never end).
+      const limit = this.board.config.trailDrawPlies ?? 0;
+      if (limit > 0) {
+        const ever = new Set(this.state.trailTrapped ?? []);
+        const fresh = this.trappedPieces(this.state).filter((id) => !ever.has(id));
+        this.state.trailTrapped = [...ever, ...fresh];
+        this.state.trailQuietPlies = fresh.length ? 0 : (this.state.trailQuietPlies ?? 0) + 1;
+        if (this.state.trailQuietPlies >= limit) {
+          this.state.winner = "draw";
+          this.state.winReason = `${limit} plies with no new trap — Draw!`;
+          return { winner: "draw", winReason: this.state.winReason, eliminated: settled.eliminated };
+        }
+      }
+      return settled;
     }
 
     // Switch player
@@ -1220,6 +1307,17 @@ export class Game {
     return { winner: null };
   }
 
+  /**
+   * Trail: pieces (of seats still in the game) with no legal move of
+   * their own right now, whoever is to move.
+   */
+  trappedPieces(state: GameState): number[] {
+    return Object.values(state.pieces)
+      .filter((p) => !this.isEliminated(state, p.player))
+      .filter((p) => this.genMovesInner(state, p).length === 0)
+      .map((p) => p.id);
+  }
+
   // --- Snapshot / restore for AI ---
 
   snapshot(state: GameState): GameState {
@@ -1239,6 +1337,8 @@ export class Game {
       firstMove: state.firstMove ? { ...state.firstMove } : undefined,
       promotionQuietRounds: state.promotionQuietRounds ?? 0,
       promotionRoundHadCapture: state.promotionRoundHadCapture ?? false,
+      trailQuietPlies: state.trailQuietPlies ?? 0,
+      trailTrapped: [...(state.trailTrapped ?? [])],
     };
   }
 }
@@ -1277,6 +1377,15 @@ function validateConfig(board: Board): void {
     if (sorted.length !== n || sorted.some((p, i) => p !== i)) {
       throw new Error(`turnOrder must list each seat 0-${n - 1} exactly once`);
     }
+  }
+  if (!cfg.trailMode && (cfg.trailExact || cfg.safeCells?.length || cfg.trailSafeToSafeBan || cfg.pieceSteps)) {
+    throw new Error("exact moves, Safe hexes and piece numbers are Pit Trail (trailMode) rules");
+  }
+  if (!cfg.promotionMode && (cfg.invasionRing || cfg.islandMode)) {
+    throw new Error("Island and invasion promotion need promotionMode");
+  }
+  if (cfg.safeCells?.some((k) => !board.cells.has(k) || board.killbox.has(k))) {
+    throw new Error("a Safe hex is off the board or inside the Pit");
   }
   if (cfg.promotionMode) {
     if (n !== 2) throw new Error("Promotion is 2-player only");

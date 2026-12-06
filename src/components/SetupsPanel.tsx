@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { GameConfig } from "@/lib/engine";
-import type { CoronaConfig } from "@/lib/corona";
 import {
   DEFAULT_CONFIGS,
   VARIANTS,
@@ -12,19 +11,13 @@ import {
   variantInfo,
 } from "@/lib/variants";
 import type { SavedSetup, SetupConfig, VariantId } from "@/lib/variants";
+import { settingsSummary } from "@/lib/variantSettings";
 
 /** One-line summary of a setup's main numbers. */
 export function describeSetup(variant: VariantId, config: SetupConfig): string {
-  if (variant === "corona") {
-    const c = config as CoronaConfig;
-    const pit = c.pit === "none" ? "no pit" : c.pit === "small" ? "1-cell pit" : "7-cell pit";
-    return `radius ${c.radius} · ${pit} · ties ${c.ties === "second" ? "to 2nd player" : "drawn"}`;
-  }
+  const fromSettings = settingsSummary(variant, config);
+  if (fromSettings) return fromSettings;
   const c = config as GameConfig;
-  if (variant === "island")
-    return `side ${c.boardRadius + 1} · ${c.piecesPerPlayer} pieces · island ${c.islandRing !== false ? "on" : "off"} · slide ${c.slideEnabled !== false ? "on" : "off"}${c.slideKill ? " · slide-kill ON" : ""}`;
-  if (variant === "promotion")
-    return `side ${c.boardRadius + 1} · ${c.piecesPerPlayer} pieces · Soldier ${c.promotionSoldierAt ?? 4} / Champion ${c.promotionChampionAt ?? 8}`;
   if (variant === "trail") {
     const players = c.playerCount ?? 2;
     return `radius ${c.boardRadius} · ${players} players · move ${c.trailMoveRange ?? 2}${c.trailPieces && c.trailPieces !== "uniform" ? ` · ${c.trailPieces}` : ""}`;

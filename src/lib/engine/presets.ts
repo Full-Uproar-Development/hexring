@@ -1,8 +1,8 @@
 // Variant presets — full GameConfigs that differ from standard HexRing
 // by more than a settings tweak.
 
-import { hexDisk, hexKey, hexRing } from "./hex";
-import type { GameConfig, PieceKind, PlayerId, TileType } from "./types";
+import { DIRS, hexDisk, hexKey, hexRing } from "./hex";
+import type { GameConfig, PieceKind, PitSize, PitTrailParams, PlayerId, SafeLayout, TileType } from "./types";
 import { DEFAULT_CONFIG } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -689,3 +689,192 @@ export function islandParamsOf(config: GameConfig): IslandParams {
     slideKill: !!config.slideKill,
   };
 }
+
+// ---------------------------------------------------------------------------
+// D2: promotion by invasion (Buster, promotion_v2; simmed, the
+// mechanics leader and the control for Island + Slide).
+//
+// "Invade their home ring and you promote." Promotion v1's board and
+// combat with closer starts (ring R-1) and no growth: a Pawn that ends
+// its move on the enemy's outer ring (the edge ring on the enemy half)
+// becomes a Soldier; a Soldier that captures on the enemy half becomes
+// a Champion. No slide. Local play only.
+// ---------------------------------------------------------------------------
+
+export const D2_CONFIG: GameConfig = {
+  ...PROMOTION_CONFIG,
+  islandMode: true,
+  islandRing: false,
+  invasionRing: true,
+  closerStarts: true,
+  slideEnabled: false,
+  slideKill: false,
+};
+
+// ---------------------------------------------------------------------------
+// PIT TRAIL family (Buster: pit_trail, pit_trail_v2, runners, Gary's
+// variations). Trail's "the hex you leave falls away" on a board with
+// a central Pit, with exact-length moves:
+// - move ONE piece exactly its number of steps (turns allowed, no hex
+//   twice, no piece in the way, never into a Pit);
+// - the hex it leaves becomes a Pit, unless that hex is Safe;
+// - no captures; you lose when none of your pieces has a legal move.
+// Variants differ by board side, Pit size, Safe hexes, the pieces'
+// numbers, the start layout, the founder's rule (no Safe-to-Safe move)
+// and a draw after N plies with no new trapped piece.
+//
+// A board is built from PitTrailParams and the params ride along in the
+// config (pitTrail) so the settings panel can read them back.
+// ---------------------------------------------------------------------------
+
+const PIT_RADIUS: Record<PitSize, number> = { 0: -1, 1: 0, 7: 1, 19: 2 };
+
+const ringFromEast = (radius: number): [number, number][] => {
+  const ang = ([q, r]: [number, number]) => {
+    const a = Math.atan2(1.5 * r, Math.sqrt(3) * q + (Math.sqrt(3) / 2) * r);
+    return a < -1e-9 ? a + 2 * Math.PI : Math.max(0, a);
+  };
+  return hexRing(radius)
+    .map((h) => [h.q, h.r] as [number, number])
+    .sort((a, b) => ang(a) - ang(b));
+};
+
+/** The Safe hexes a layout names (before removing any that clash). */
+export function safeLayoutCells(layout: SafeLayout): [number, number][] {
+  switch (layout) {
+    case "none":
+      return [];
+    case "centre":
+      return [[0, 0]];
+    case "six":
+      return DIRS.map(([q, r]) => [2 * q, 2 * r] as [number, number]);
+    case "ring1":
+      return hexRing(1).map((h) => [h.q, h.r] as [number, number]);
+    case "ring2":
+      return hexRing(2).map((h) => [h.q, h.r] as [number, number]);
+    case "ring3":
+      return hexRing(3).map((h) => [h.q, h.r] as [number, number]);
+  }
+}
+
+/**
+ * Why a Pit Trail setup can't be built, in words, or null if it can.
+ * Safe hexes may not sit inside the Pit or on the edge ring (starts).
+ */
+export function pitTrailProblem(p: PitTrailParams): string | null {
+  const radius = p.side - 1;
+  const pitR = PIT_RADIUS[p.pit];
+  if (pitR >= radius - 1) return "the Pit leaves no room to move";
+  const safe = safeLayoutCells(p.safe);
+  if (safe.some(([q, r]) => hdist(q, r) <= pitR)) return "those Safe hexes are inside the Pit";
+  if (safe.some(([q, r]) => hdist(q, r) >= radius)) return "those Safe hexes are on the edge, where pieces start";
+  if (p.pieceSet === "asym" && p.piecesPerSide !== 3) return "Scout / Runner / Strider is a 3-piece set";
+  return null;
+}
+
+/** Start hexes per seat: 2n points evenly round the edge ring from the east corner. */
+function pitTrailStarts(p: PitTrailParams): [[number, number][], [number, number][]] {
+  const ring = ringFromEast(p.side - 1);
+  const n = p.piecesPerSide;
+  const red: [number, number][] = [];
+  const blue: [number, number][] = [];
+  for (let i = 0; i < 2 * n; i++) {
+    const cell = ring[Math.round((i * ring.length) / (2 * n)) % ring.length];
+    const seat = p.starts === "split" ? (i < n ? 0 : 1) : i % 2;
+    (seat === 0 ? red : blue).push(cell);
+  }
+  return [red, blue];
+}
+
+export function pitTrailConfig(params: PitTrailParams): GameConfig {
+  const p = { ...params };
+  const problem = pitTrailProblem(p);
+  if (problem) throw new Error(`Pit Trail: ${problem}`);
+  const radius = p.side - 1;
+  const pitR = PIT_RADIUS[p.pit];
+  const [red, blue] = pitTrailStarts(p);
+  const tiles: Record<string, TileType> = {};
+  for (const key of hexDisk(radius)) {
+    const [q, r] = key.split(",").map(Number);
+    tiles[key] = hdist(q, r) <= pitR ? "killbox" : "normal";
+  }
+  for (const [q, r] of red) tiles[hexKey(q, r)] = "start0";
+  for (const [q, r] of blue) tiles[hexKey(q, r)] = "start1";
+  // Asymmetric set: Red's pieces in order round the rim are Scout,
+  // Runner, Strider; each Blue piece copies the Red piece it is the
+  // 180-degree turn of, so both sides field the same set.
+  let pieceSteps: Record<string, number> | undefined;
+  if (p.pieceSet === "asym") {
+    pieceSteps = {};
+    red.forEach(([q, r], i) => (pieceSteps![hexKey(q, r)] = [1, 2, 3][i % 3]));
+    blue.forEach(([q, r], i) => {
+      pieceSteps![hexKey(q, r)] = pieceSteps![hexKey(-q, -r)] ?? [1, 2, 3][i % 3];
+    });
+  }
+  const safeCells = safeLayoutCells(p.safe).map(([q, r]) => hexKey(q, r));
+  return {
+    ...TRAIL_CONFIG,
+    playerCount: 2,
+    turnOrder: undefined,
+    boardRadius: radius,
+    killboxRadius: pitR,
+    piecesPerPlayer: p.piecesPerSide,
+    trailMoveRange: p.pieceSet === "asym" ? 2 : p.moveLen,
+    trailPieces: "uniform",
+    pieceKinds: undefined,
+    trailBoardKind: undefined,
+    fairStart: false,
+    customTiles: tiles,
+    trailExact: !p.upTo,
+    pieceSteps,
+    safeCells,
+    trailSafeToSafeBan: p.safeToSafeBan,
+    trailDrawPlies: p.drawPlies,
+    pitTrail: p,
+  };
+}
+
+/** Pit Trail v1: exact 3, side 5, 7-hex Pit, 3 a side on alternating corners. */
+export const PIT_TRAIL_V1: PitTrailParams = {
+  side: 5,
+  pit: 7,
+  safe: "none",
+  piecesPerSide: 3,
+  pieceSet: "uniform",
+  moveLen: 3,
+  upTo: false,
+  starts: "alternating",
+  safeToSafeBan: false,
+  drawPlies: 0,
+};
+
+/** ASYM + SAFE: Scout 1 / Runner 2 / Strider 3, six Safe hexes on ring 2. */
+export const PIT_TRAIL_ASYM_SAFE: PitTrailParams = {
+  ...PIT_TRAIL_V1,
+  safe: "six",
+  pieceSet: "asym",
+  moveLen: 2,
+  drawPlies: 50,
+};
+
+/** Gary's All-Runners: side 6, no Pit, the centre Safe, top vs bottom corners. */
+export const PIT_TRAIL_RUNNERS: PitTrailParams = {
+  ...PIT_TRAIL_V1,
+  side: 6,
+  pit: 0,
+  safe: "centre",
+  moveLen: 2,
+  starts: "split",
+  drawPlies: 50,
+};
+
+/** Safe Ring + founder's rule: side 6, 7-hex Pit, all of ring 2 Safe, no Safe-to-Safe. */
+export const PIT_TRAIL_SAFE_RING: PitTrailParams = {
+  ...PIT_TRAIL_V1,
+  side: 6,
+  pit: 7,
+  safe: "ring2",
+  moveLen: 2,
+  safeToSafeBan: true,
+  drawPlies: 50,
+};

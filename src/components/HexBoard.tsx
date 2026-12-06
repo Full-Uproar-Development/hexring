@@ -39,11 +39,20 @@ interface HexBoardProps {
   slideBlocks?: { q: number; r: number }[];
   // Island: short labels over pieces that just promoted
   flash?: { pieceId: number; text: string }[];
+  // Pit Trail: pieces with no legal move right now
+  trapped?: number[];
+  // D2: outline each seat's invasion ring (the enemy outer ring)
+  invasion?: boolean;
 }
 
 const SLIDE_COLOR = "#38e1ff";
 const ISLAND_FILL = "#5a4712";
 const ISLAND_STROKE = "#f2c744";
+const SAFE_FILL = "#0f3b33";
+const SAFE_STROKE = "#3ddc97";
+const TRAPPED = "#ff4d4d";
+// D2 invasion ring outlines: the colour of the seat that promotes there
+const INVADER = ["#ff6b5e", "#5eb0ff"];
 
 export default function HexBoard({
   pieces,
@@ -56,13 +65,20 @@ export default function HexBoard({
   eliminated = [],
   slideBlocks = [],
   flash = [],
+  trapped = [],
+  invasion = false,
 }: HexBoardProps) {
+  const safeCells = config.safeCells ?? [];
+  const pitTrail = !!config.pitTrail;
   // Island + Slide: the island ring (just outside the Pit) promotes Pawns,
   // and ranks come from it rather than from home-half growth.
   const islandOn = !!config.promotionMode && !!config.islandMode && config.islandRing !== false;
   const islandDist = config.killboxRadius + 1;
   const isIsland = (q: number, r: number) =>
     islandOn && Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) === islandDist;
+  // Pit Trail: Scout / Runner / Strider read by size as well as number
+  const pieceR = (p: Piece) =>
+    !pitTrail ? 10 : p.steps ? HEX_SIZE * (0.24 + 0.08 * p.steps) : HEX_SIZE * 0.42;
   // Compute effective radius for viewport sizing
   const effectiveRadius = useMemo(() => {
     if (config.customTiles) {
@@ -77,8 +93,12 @@ export default function HexBoard({
   }, [config.customTiles, config.boardRadius]);
 
   const HEX_SIZE = effectiveRadius <= 3 ? 40 : effectiveRadius <= 5 ? 30 : 22;
-  const WIDTH = HEX_SIZE * (effectiveRadius * 2 + 1) * 2 + 40;
-  const HEIGHT = HEX_SIZE * (effectiveRadius * 2 + 1) * 1.8 + 40;
+  // Fit the view to the board (pointy-top hexes: sqrt3 * size across a
+  // column, 1.5 * size down a row), with room for labels round the edge
+  // (wider when D2 prints "RED / BLUE PROMOTES" beside it).
+  const padX = invasion ? HEX_SIZE * 2.6 : HEX_SIZE * 0.6;
+  const WIDTH = HEX_SIZE * Math.sqrt(3) * (effectiveRadius * 2 + 1) + 2 * padX;
+  const HEIGHT = HEX_SIZE * (3 * effectiveRadius + 2) + HEX_SIZE * 1.4;
 
   const handleClick = useCallback(
     (e: React.MouseEvent<SVGSVGElement>) => {
@@ -200,6 +220,45 @@ export default function HexBoard({
             </text>
           </g>
         );
+      })()}
+
+      {/* Pit Trail: Safe hexes never fall */}
+      {safeCells.map((key) => {
+        const { q, r } = parseKey(key);
+        const [cx, cy] = hexToPixel(q, r, HEX_SIZE);
+        return (
+          <g key={`safe-${key}`} pointerEvents="none">
+            <polygon points={hexPoints(cx, cy, HEX_SIZE - 1.5)} fill={SAFE_FILL} stroke={SAFE_STROKE} strokeWidth="2" />
+            <text x={cx} y={cy - HEX_SIZE * 0.52} textAnchor="middle" dominantBaseline="central" fontSize="6.5" fontWeight="bold" letterSpacing="0.6" fill={SAFE_STROKE}>
+              SAFE
+            </text>
+          </g>
+        );
+      })}
+
+      {/* D2: each seat's invasion ring, outlined in the colour that promotes there */}
+      {invasion && (() => {
+        const R = config.boardRadius;
+        const out: React.ReactNode[] = [];
+        for (const h of hexRing(R)) {
+          if (h.q === 0) continue;
+          const seat = h.q < 0 ? 0 : 1; // q < 0 is Blue's half: Red invades it
+          const [cx, cy] = hexToPixel(h.q, h.r, HEX_SIZE);
+          out.push(
+            <polygon key={`inv-${h.q},${h.r}`} points={hexPoints(cx, cy, HEX_SIZE - 3.5)} fill="none" stroke={INVADER[seat]} strokeWidth="2.4" strokeDasharray="5,2.5" pointerEvents="none" />
+          );
+        }
+        const [lx, ly] = hexToPixel(-R, Math.ceil(R / 2), HEX_SIZE);
+        const [rx, ry] = hexToPixel(R, -Math.ceil(R / 2), HEX_SIZE);
+        out.push(
+          <g key="inv-labels" pointerEvents="none" fontSize="8" fontWeight="bold" letterSpacing="0.8">
+            <text x={lx - HEX_SIZE} y={ly - 5} textAnchor="end" fill={INVADER[0]}>RED</text>
+            <text x={lx - HEX_SIZE} y={ly + 6} textAnchor="end" fill={INVADER[0]}>PROMOTES</text>
+            <text x={rx + HEX_SIZE} y={ry - 5} textAnchor="start" fill={INVADER[1]}>BLUE</text>
+            <text x={rx + HEX_SIZE} y={ry + 6} textAnchor="start" fill={INVADER[1]}>PROMOTES</text>
+          </g>
+        );
+        return out;
       })()}
 
       {/* Dead hexes (Trail) — scorched and crossed out */}
@@ -433,15 +492,29 @@ export default function HexBoard({
             transform={`translate(${cx}, ${cy})`}
             style={{ transition: "transform 0.25s ease-in-out" }}
           >
-            <circle cx={1} cy={2} r={11} fill="rgba(0,0,0,0.4)" />
+            <circle cx={1} cy={2} r={pieceR(p) + 1} fill="rgba(0,0,0,0.4)" />
             <circle
               cx={0}
               cy={0}
-              r={10}
+              r={pieceR(p)}
               fill={color}
               stroke={out ? SEAT_COLORS[p.player].piece : "#111"}
               strokeWidth={out ? "2" : "1.5"}
             />
+            {/* Pit Trail: the number is how far the piece moves */}
+            {pitTrail && (
+              <text x={0} y={1} textAnchor="middle" dominantBaseline="central" fontSize={HEX_SIZE * 0.44} fontWeight="bold" fill="#fff" stroke="rgba(0,0,0,0.6)" strokeWidth="0.5">
+                {p.steps ?? config.trailMoveRange}
+              </text>
+            )}
+            {trapped.includes(p.id) && (
+              <g pointerEvents="none">
+                <circle r={pieceR(p) + 4} fill="none" stroke={TRAPPED} strokeWidth="2" strokeDasharray="3,2.5" />
+                <text x={0} y={pieceR(p) + 11} textAnchor="middle" fontSize="7" fontWeight="bold" fill={TRAPPED} stroke="#111" strokeWidth="2" paintOrder="stroke">
+                  TRAPPED
+                </text>
+              </g>
+            )}
             {p.kind && p.kind !== "soldier" && (
               <text
                 x={0}
@@ -462,7 +535,7 @@ export default function HexBoard({
                 grey while away), and power/next underneath. */}
             {/* Island + Slide: rank letter, with a silver ring for a
                 Soldier and a double gold ring for a Champion. */}
-            {islandOn && (() => {
+            {(islandOn || invasion) && (() => {
               const rank = p.promotionRank ?? 0;
               return (
                 <>
@@ -498,7 +571,7 @@ export default function HexBoard({
                 </g>
               );
             })()}
-            {config.promotionMode && !islandOn && (() => {
+            {config.promotionMode && !islandOn && !invasion && (() => {
               const pr = promoProgress(p, config);
               const ringR = 13.5;
               const circ = 2 * Math.PI * ringR;
