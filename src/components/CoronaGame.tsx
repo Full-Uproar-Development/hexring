@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hexToPixel } from "@/lib/engine";
 import {
-  CORONA_DEFAULTS,
   CORONA_LEVELS,
   applyCoronaMove,
   buildCoronaBoard,
@@ -20,6 +19,8 @@ type SeatMode = "human" | "ai";
 const SEATS_KEY = "hexring-corona-seats";
 const NAMES = ["Red", "Blue"] as const;
 const CROWN = "#ffd75e";
+// "About to close": a disc with one empty cell left in its ring
+const HOT = "#ff9b3d";
 
 function loadSeats(): { modes: [SeatMode, SeatMode]; level: CoronaLevel } {
   try {
@@ -28,7 +29,7 @@ function loadSeats(): { modes: [SeatMode, SeatMode]; level: CoronaLevel } {
   } catch {
     /* fall through */
   }
-  return { modes: ["human", "ai"], level: 3 };
+  return { modes: ["human", "human"], level: 3 };
 }
 
 function hexPoints(cx: number, cy: number, size: number): string {
@@ -45,11 +46,11 @@ const panelBtn =
 const selectCls = "bg-[#1a1a2e] text-gray-200 border border-[#555] rounded px-1 py-0.5";
 
 interface CoronaGameProps {
+  /** Settings live in the app's settings panel; a change remounts this. */
   config: CoronaConfig;
-  onConfigChange: (c: CoronaConfig) => void;
 }
 
-export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) {
+export default function CoronaGame({ config }: CoronaGameProps) {
   const board = useMemo(() => buildCoronaBoard(config), [config]);
   const [history, setHistory] = useState<CoronaState[]>(() => [initialCoronaState(board)]);
   const state = history[history.length - 1];
@@ -58,9 +59,13 @@ export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) 
   const [showPreview, setShowPreview] = useState(true);
   const [lastTurned, setLastTurned] = useState<number[]>([]);
   const [message, setMessage] = useState("Red places first. Click any empty cell.");
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [draft, setDraft] = useState<CoronaConfig>(config);
+  // One line per placement, parallel to history (entry i = move i + 1)
+  const [log, setLog] = useState<{ seat: Seat; text: string }[]>([]);
   const thinking = useRef(false);
+  const logRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [log.length]);
 
   const isAI = useCallback((s: Seat) => seats.modes[s] === "ai", [seats]);
   const name = useCallback((s: Seat) => (isAI(s) ? `AI ${NAMES[s]}` : NAMES[s]), [isAI]);
@@ -98,9 +103,14 @@ export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) 
       } else {
         msg += isAI(s.toMove) ? ` ${name(s.toMove)} is thinking…` : ` ${name(s.toMove)} to place.`;
       }
+      let line = `${NAMES[mover]} (${q},${r})`;
+      if (res.judged.length)
+        line += ` — closes ${res.judged.length}${res.turned.length ? `, ${res.turned.length} flip${res.turned.length === 1 ? "s" : ""}` : ", no flip"}`;
+      if (s.winner !== null) line += s.winner === "draw" ? " — DRAW" : ` — ${NAMES[s.winner]} wins`;
       setLastTurned(res.turned);
       setMessage(msg);
       setHistory((h) => [...h, s]);
+      setLog((l) => [...l, { seat: mover, text: line }]);
     },
     [board, isAI, name]
   );
@@ -126,6 +136,7 @@ export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) 
   const newGame = (msg = "New game. Red places first.") => {
     thinking.current = false;
     setHistory([initialCoronaState(board)]);
+    setLog([]);
     setLastTurned([]);
     setMessage(msg);
   };
@@ -137,6 +148,7 @@ export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) 
     while (h.length > 1 && isAI(h[h.length - 1].toMove)) h = h.slice(0, -1);
     thinking.current = false;
     setHistory(h);
+    setLog((l) => l.slice(0, h.length - 1));
     setLastTurned([]);
     setMessage(`Move undone. ${name(h[h.length - 1].toMove)} to place.`);
   };
@@ -152,6 +164,19 @@ export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) 
     showPreview && humanTurn && hover !== null && state.owner[hover] === -1
       ? previewCoronaMove(board, state, hover)
       : null;
+
+  // About to close: unsettled discs with one empty cell left, and the
+  // cells that would close them (how many rings each one closes).
+  const hotDiscs: number[] = [];
+  const closers = new Map<number, number>();
+  if (state.winner === null) {
+    for (let i = 0; i < state.owner.length; i++) {
+      if (state.owner[i] === -1 || state.settled[i] || state.emptyNbrs[i] !== 1) continue;
+      hotDiscs.push(i);
+      const cell = board.nbrs[i].find((n) => state.owner[n] === -1)!;
+      closers.set(cell, (closers.get(cell) ?? 0) + 1);
+    }
+  }
 
   const [discsA, discsB] = countDiscs(state.owner);
   const [setA, setB] = countSettled(state);
@@ -243,6 +268,28 @@ export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) 
               </g>
             );
           })}
+          {/* About to close: orange glow on the disc, orange dot on the closing cell */}
+          {hotDiscs.map((i) => {
+            const [x, y] = pos(board.cells[i].q, board.cells[i].r);
+            return (
+              <circle key={`hot${i}`} cx={x} cy={y} r={size * 0.6 + 4} fill="none" stroke={HOT} strokeWidth={2.4} pointerEvents="none">
+                <animate attributeName="opacity" values="1;0.45;1" dur="1.6s" repeatCount="indefinite" />
+              </circle>
+            );
+          })}
+          {[...closers].map(([cell, n]) => {
+            const [x, y] = pos(board.cells[cell].q, board.cells[cell].r);
+            return (
+              <g key={`cl${cell}`} pointerEvents="none">
+                <circle cx={x} cy={y} r={size * (n > 1 ? 0.24 : 0.17)} fill={HOT} opacity={0.85} />
+                {n > 1 && (
+                  <text x={x} y={y + 0.5} textAnchor="middle" dominantBaseline="central" fontSize={size * 0.3} fontWeight={700} fill="#1a1a2e">
+                    {n}
+                  </text>
+                )}
+              </g>
+            );
+          })}
           {/* Ghost disc and what this placement would close */}
           {humanTurn && hover !== null && state.owner[hover] === -1 && (() => {
             const [x, y] = pos(board.cells[hover].q, board.cells[hover].r);
@@ -328,7 +375,7 @@ export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) 
 
         <div className="flex gap-2">
           <button onClick={() => newGame()} className={panelBtn}>
-            New Game
+            Reset
           </button>
           <button onClick={undo} className={panelBtn} disabled={history.length < 2}>
             Undo
@@ -339,82 +386,39 @@ export default function CoronaGame({ config, onConfigChange }: CoronaGameProps) 
           <input type="checkbox" checked={showPreview} onChange={(e) => setShowPreview(e.target.checked)} className="w-4 h-4 accent-emerald-500" />
         </label>
 
-        {/* Settings */}
-        {!settingsOpen ? (
-          <button
-            onClick={() => {
-              setDraft(config);
-              setSettingsOpen(true);
-            }}
-            className="w-full py-2 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 hover:text-gray-200 transition-all"
-          >
-            Settings
-          </button>
-        ) : (
-          <div className="bg-[#16213e] border-2 border-[#555] rounded-xl p-4 space-y-3">
-            <div className="text-sm font-bold text-gray-300">Corona Settings</div>
-            <label className="flex items-center justify-between gap-2 text-sm">
-              <span className="text-gray-300">Board radius</span>
-              <select value={draft.radius} onChange={(e) => setDraft({ ...draft, radius: Number(e.target.value) as CoronaConfig["radius"] })} className={`${selectCls} text-xs`}>
-                {[3, 4, 5, 6].map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center justify-between gap-2 text-sm">
-              <span className="text-gray-300">Pit</span>
-              <select value={draft.pit} onChange={(e) => setDraft({ ...draft, pit: e.target.value as CoronaConfig["pit"] })} className={`${selectCls} text-xs`}>
-                <option value="none">None</option>
-                <option value="small">1 cell</option>
-                <option value="large">7 cells</option>
-              </select>
-            </label>
-            <label className="flex items-center justify-between gap-2 text-sm">
-              <span className="text-gray-300">Tied disc count</span>
-              <select value={draft.ties} onChange={(e) => setDraft({ ...draft, ties: e.target.value as CoronaConfig["ties"] })} className={`${selectCls} text-xs`}>
-                <option value="second">Second player wins</option>
-                <option value="draw">Draw</option>
-              </select>
-            </label>
-            <div className="flex gap-2 pt-2">
-              <button
-                onClick={() => {
-                  setSettingsOpen(false);
-                  onConfigChange(draft);
-                }}
-                className="flex-1 py-2 text-sm cursor-pointer border-2 border-emerald-700 rounded-md bg-[#1a1a2e] text-emerald-400 hover:bg-emerald-900/30 hover:border-emerald-500 transition-all"
-              >
-                Apply & Reset
-              </button>
-              <button onClick={() => setDraft(CORONA_DEFAULTS)} className="py-2 px-3 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 transition-all">
-                Defaults
-              </button>
-              <button onClick={() => setSettingsOpen(false)} className="py-2 px-3 text-sm cursor-pointer border-2 border-[#555] rounded-md bg-[#1a1a2e] text-gray-400 hover:bg-[#2d3a5c] hover:border-gray-400 transition-all">
-                Cancel
-              </button>
-            </div>
+        {/* Legend */}
+        <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-3 text-xs leading-relaxed text-gray-400 flex flex-col gap-1">
+          <div className="text-sm text-gray-300 font-bold">Legend</div>
+          <div>
+            <span className="inline-block w-3 h-3 rounded-full border-2 mr-1.5 align-middle" style={{ borderColor: HOT }} />
+            About to close: one empty cell left in its ring. The <span style={{ color: HOT }}>orange dot</span> is the cell that closes
+            it (a number = how many rings that cell closes).
           </div>
-        )}
+          <div>
+            <span className="inline-block w-3 h-3 rounded-full border-2 mr-1.5 align-middle" style={{ borderColor: CROWN }} />
+            Crowned: judged once, never changes again.
+          </div>
+          <div>The number on an uncrowned disc = empty cells left in its ring.</div>
+        </div>
 
-        {/* How to play */}
-        <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-3 text-xs leading-relaxed text-gray-400">
-          <div className="text-sm text-gray-300 font-bold mb-1">How to Play</div>
-          <p>
-            Take turns placing one disc of your colour on any empty cell. A disc&apos;s <b className="text-gray-300">ring</b> is
-            the cells around it (the pit and the board edge don&apos;t count).
-          </p>
-          <p className="mt-1.5">
-            A disc is judged once, the moment its ring <b className="text-gray-300">closes</b> (fills up): it turns to
-            whichever colour holds more of its ring. A tie leaves it alone. Every disc closed by one placement is judged
-            together, and judging never sets off more judging.
-          </p>
-          <p className="mt-1.5">
-            A judged disc is <span style={{ color: CROWN }}>crowned</span> (gold ring) and never changes again. The number
-            on an uncrowned disc is how many empty cells are left in its ring.
-          </p>
-          <p className="mt-1.5">When the board is full, more discs wins.</p>
+        {/* Move log */}
+        <div className="bg-[#16213e] border-2 border-[#333] rounded-xl p-3">
+          <div className="flex items-center justify-between">
+            <div className="text-xs text-gray-500 uppercase tracking-wider">Move log</div>
+            <div className="text-[11px] text-gray-600">{log.length} placed</div>
+          </div>
+          {log.length === 0 ? (
+            <div className="text-xs text-gray-600 mt-1">No moves yet.</div>
+          ) : (
+            <ol ref={logRef} className="mt-1.5 max-h-[160px] overflow-y-auto flex flex-col gap-0.5 text-xs leading-snug">
+              {log.map((l, i) => (
+                <li key={i} className="flex gap-1.5">
+                  <span className="text-gray-600 w-6 shrink-0 text-right">{i + 1}.</span>
+                  <span className={SEAT_COLORS[l.seat].text}>{l.text}</span>
+                </li>
+              ))}
+            </ol>
+          )}
         </div>
       </div>
     </div>

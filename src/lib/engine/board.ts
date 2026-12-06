@@ -77,10 +77,11 @@ export class Board {
       // (hexring_promotion_v1.py _place_tokens); at radius 5, n=6 it
       // reproduces the rulesheet's six-token arcs exactly.
       // Island + Slide (D2) starts one ring in from the edge.
+      const closer = config.closerStarts ?? !!config.islandMode;
       const [s0, s1] = promotionStartPositions(
         config.boardRadius,
         n,
-        config.islandMode ? config.boardRadius - 1 : config.boardRadius
+        closer ? config.boardRadius - 1 : config.boardRadius
       );
       p0.push(...s0);
       p1.push(...s1);
@@ -122,6 +123,11 @@ export class Board {
 
   isKillbox(q: number, r: number): boolean {
     return this.killbox.has(hexKey(q, r));
+  }
+
+  /** Pit Trail: a Safe hex never becomes a Pit (config.safeCells). */
+  isSafe(q: number, r: number): boolean {
+    return !!this.config.safeCells?.includes(hexKey(q, r));
   }
 
   isFortress(q: number, r: number): boolean {

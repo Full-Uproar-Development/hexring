@@ -30,7 +30,8 @@ export interface CoronaConfig {
   ties: "second" | "draw";
 }
 
-export const CORONA_DEFAULTS: CoronaConfig = { radius: 4, pit: "small", ties: "second" };
+// Buster's registry: R5 (side 6, 84 playable cells) with the 7-hex Pit.
+export const CORONA_DEFAULTS: CoronaConfig = { radius: 5, pit: "large", ties: "second" };
 
 export interface CoronaBoard {
   config: CoronaConfig;

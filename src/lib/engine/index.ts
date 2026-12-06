@@ -26,6 +26,9 @@ export type {
   GameState,
   GameConfig,
   TurnResult,
+  PitSize,
+  SafeLayout,
+  PitTrailParams,
 } from "./types";
 export { DEFAULT_CONFIG } from "./types";
 export {
@@ -54,6 +57,14 @@ export {
   ISLAND_DEFAULTS,
   islandConfigFor,
   islandParamsOf,
+  D2_CONFIG,
+  pitTrailConfig,
+  pitTrailProblem,
+  safeLayoutCells,
+  PIT_TRAIL_V1,
+  PIT_TRAIL_ASYM_SAFE,
+  PIT_TRAIL_RUNNERS,
+  PIT_TRAIL_SAFE_RING,
 } from "./presets";
 export type {
   TrailPiecesVariant,
